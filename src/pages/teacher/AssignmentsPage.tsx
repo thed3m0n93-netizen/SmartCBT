@@ -15,9 +15,18 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useAuth } from "../../app/AuthContext";
 import { useI18n } from "../../i18n";
-import { C, alpha } from "../../styles/tokens";
+import { C, S, alpha } from "../../styles/tokens";
 import { Badge, Btn, Chip, Field, Modal, Notice, StatCard, controlStyle } from "../../components/ui";
 import { AiProviderActiveBadge } from "../../components/AiProviderWidget";
+import { ResultCount, TablePagination } from "../../components/DataTable";
+import { useDataTable, type Accessors } from "../../hooks/useDataTable";
+import {
+  CollectionCoverFlowStage,
+  CollectionDockStage,
+  ViewModeSwitcher,
+  useViewMode,
+} from "../../components/CollectionViews";
+import { subjectAccent } from "../../components/BankCard";
 import {
   createAssignment,
   deleteAssignment,
@@ -118,6 +127,15 @@ function classLabel(list: AssignmentRow): string {
   return "";
 }
 
+type AssignmentSortKey = "recent" | "due" | "title" | "submissions";
+
+const ASSIGNMENT_ACCESSORS: Accessors<AssignmentRow, AssignmentSortKey> = {
+  recent: (r) => r.created_at ?? "",
+  due: (r) => r.due_at ?? "9999",
+  title: (r) => r.title,
+  submissions: (r) => r.submission_count ?? 0,
+};
+
 /* -- Form state --------------------------------------------------------- */
 
 interface FormState {
@@ -164,6 +182,8 @@ export default function TeacherAssignmentsPage() {
   const [notice, setNotice] = useState<string | null>(null);
   const [search, setSearch] = useState("");
   const [filterType, setFilterType] = useState<AssignmentTaskType | "all">("all");
+  const [publishFilter, setPublishFilter] = useState<"all" | "published" | "draft">("all");
+  const [viewMode, setViewMode] = useViewMode("smartcbt:view:teacher-assignments", "grid");
 
   // Create / edit modal.
   const [formOpen, setFormOpen] = useState(false);
@@ -268,6 +288,8 @@ export default function TeacherAssignmentsPage() {
     return rows.filter((r) => {
       const matchType = filterType === "all" || (r.task_type ?? "text") === filterType;
       if (!matchType) return false;
+      if (publishFilter === "published" && !r.published) return false;
+      if (publishFilter === "draft" && r.published) return false;
       if (!q) return true;
       return (
         r.title.toLowerCase().includes(q) ||
@@ -275,7 +297,14 @@ export default function TeacherAssignmentsPage() {
         classLabel(r).toLowerCase().includes(q)
       );
     });
-  }, [rows, search, filterType]);
+  }, [rows, search, filterType, publishFilter]);
+
+  const table = useDataTable<AssignmentRow, AssignmentSortKey>(filtered, {
+    pageSize: 12,
+    pageSizeOptions: [12, 24, 48, 96],
+    initialSort: { key: "recent", dir: "desc" },
+    accessors: ASSIGNMENT_ACCESSORS,
+  });
 
   const totals = useMemo(() => {
     const submitted = subs.filter((s) => s.submission_id).length;
@@ -332,6 +361,11 @@ export default function TeacherAssignmentsPage() {
       return a.full_name.localeCompare(b.full_name, "id-ID");
     });
   }, [submissionClassFilter, submissionSearch, submissionSort, submissionStatusFilter, subs]);
+
+  const subsTable = useDataTable(filteredSubs, {
+    pageSize: 20,
+    pageSizeOptions: [20, 40, 80],
+  });
   /* -- Create / edit -------------------------------------------------- */
 
   const setField = <K extends keyof FormState>(key: K, value: FormState[K]) =>
@@ -706,33 +740,86 @@ export default function TeacherAssignmentsPage() {
             />
           </div>
 
-          {/* Filters */}
+          {/* Filters & View Switcher */}
           <div
-            className="rounded-xl p-4 flex flex-wrap items-center gap-3"
-            style={{ background: C.base.surface, border: `1px solid ${C.base.border}` }}
+            className="cbt-card rounded-2xl p-4 space-y-2.5"
+            style={{ background: C.base.surface, border: `1px solid ${C.base.border}`, boxShadow: S.card }}
           >
-            <input
-              type="search"
-              value={search}
-              onChange={(e) => setSearch(e.target.value)}
-              placeholder={t("Cari judul, mapel, atau kelas...")}
-              className="px-3 py-2 rounded-lg text-sm outline-none flex-1 min-w-[220px]"
-              style={controlStyle}
-            />
-            <div className="flex gap-1.5">
-              <Chip active={filterType === "all"} color={C.brand.main} onClick={() => setFilterType("all")}>
-                {t("Semua")}
-              </Chip>
-              {TASK_TYPES.map((k) => (
+            <div className="flex flex-wrap items-center justify-between gap-2.5">
+              <input
+                type="search"
+                value={search}
+                onChange={(e) => {
+                  setSearch(e.target.value);
+                  table.reset();
+                }}
+                placeholder={t("Cari judul, mapel, atau kelas...")}
+                className="px-3.5 py-2 rounded-xl text-sm outline-none flex-1 min-w-[200px]"
+                style={controlStyle}
+              />
+              <div className="flex items-center gap-2.5 flex-wrap">
+                <ResultCount count={filtered.length} label={`${filtered.length} tugas`} />
+                <ViewModeSwitcher value={viewMode} onChange={setViewMode} />
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2.5">
+              <div className="flex flex-wrap gap-1.5">
                 <Chip
-                  key={k.key}
-                  active={filterType === k.key}
-                  color={k.color}
-                  onClick={() => setFilterType(k.key)}
+                  active={filterType === "all"}
+                  color={C.brand.main}
+                  onClick={() => {
+                    setFilterType("all");
+                    table.reset();
+                  }}
                 >
-                  {k.label}
+                  {t("Semua")}
                 </Chip>
-              ))}
+                {TASK_TYPES.map((k) => (
+                  <Chip
+                    key={k.key}
+                    active={filterType === k.key}
+                    color={k.color}
+                    onClick={() => {
+                      setFilterType(k.key);
+                      table.reset();
+                    }}
+                  >
+                    {k.label}
+                  </Chip>
+                ))}
+              </div>
+              <div className="flex flex-wrap items-center gap-2 sm:ml-auto">
+                <select
+                  value={publishFilter}
+                  onChange={(e) => {
+                    setPublishFilter(e.target.value as "all" | "published" | "draft");
+                    table.reset();
+                  }}
+                  aria-label={t("Filter status tugas")}
+                  className="px-3 py-2 rounded-xl text-sm outline-none min-h-[40px]"
+                  style={{ ...controlStyle, width: "auto" }}
+                >
+                  <option value="all">{t("Semua status")}</option>
+                  <option value="published">{t("Published")}</option>
+                  <option value="draft">{t("Draft")}</option>
+                </select>
+                <select
+                  value={table.sort ? `${table.sort.key}:${table.sort.dir}` : "recent:desc"}
+                  onChange={(e) => {
+                    const [key, dir] = e.target.value.split(":");
+                    if (!key) return;
+                    table.setSort({ key: key as AssignmentSortKey, dir: dir as "asc" | "desc" });
+                  }}
+                  aria-label={t("Urutkan tugas")}
+                  className="px-3 py-2 rounded-xl text-sm outline-none min-h-[40px]"
+                  style={{ ...controlStyle, width: "auto" }}
+                >
+                  <option value="recent:desc">{t("Terbaru")}</option>
+                  <option value="due:asc">{t("Tenggat terdekat")}</option>
+                  <option value="title:asc">{t("Judul A-Z")}</option>
+                  <option value="submissions:desc">{t("Pengumpulan terbanyak")}</option>
+                </select>
+              </div>
             </div>
           </div>
 
@@ -744,8 +831,8 @@ export default function TeacherAssignmentsPage() {
 
           {!loading && filtered.length === 0 && (
             <div
-              className="rounded-xl p-10 text-center"
-              style={{ background: C.base.surface, border: `1px solid ${C.base.border}` }}
+              className="cbt-card rounded-2xl p-10 text-center"
+              style={{ background: C.base.surface, border: `1px solid ${C.base.border}`, boxShadow: S.card }}
             >
               <p className="text-sm font-medium" style={{ color: C.base.textMuted }}>
                 {rows.length === 0
@@ -755,66 +842,67 @@ export default function TeacherAssignmentsPage() {
             </div>
           )}
 
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-            {filtered.map((row) => {
+          {!loading && table.rows.length > 0 && (() => {
+            const renderAssignmentCard = (row: AssignmentRow, compactMode = false) => {
               const cfg = taskTypeConfig(row.task_type);
+              const accent = subjectAccent(row.subject_name ?? cfg.label);
               const total = row.submission_count ?? 0;
               const graded = row.graded_count ?? 0;
               const pct = total > 0 ? (graded / total) * 100 : 0;
               return (
                 <div
                   key={row.id}
-                  className="rounded-xl p-5 flex flex-col gap-3"
-                  style={{ background: C.base.surface, border: `1px solid ${C.base.border}` }}
+                  className={`cbt-card ${compactMode ? "" : "cbt-card-hover"} rounded-2xl p-5 flex flex-col gap-3.5 transition-all`}
+                  style={{ background: C.base.surface, border: `1px solid ${C.base.border}`, boxShadow: S.card }}
                 >
                   <div className="flex items-start justify-between gap-3">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2 flex-wrap mb-1.5">
-                        <Chip color={cfg.color} outline>
-                          {cfg.label}
-                        </Chip>
-                        {row.published ? (
-                          <Badge bg={C.ok.bg} color={C.ok.dark}>
-                            {t("Published")}
-                          </Badge>
-                        ) : (
-                          <Badge bg={C.warn.bg} color={C.warn.dark}>
-                            {t("Draft")}
-                          </Badge>
-                        )}
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-x-2 gap-y-1 flex-wrap mb-1 text-xs font-medium">
+                        <span style={{ color: cfg.color, fontWeight: 600 }}>{cfg.label}</span>
+                        <span style={{ color: C.base.textFaint }}>·</span>
+                        <span style={{ color: row.published ? C.ok.dark : C.warn.dark, fontWeight: 600 }}>
+                          {row.published ? t("Published") : t("Draft")}
+                        </span>
+                        <span style={{ color: C.base.textFaint }}>·</span>
+                        <span className="tabular-nums" style={{ color: C.base.textMuted }}>
+                          {t("Maks")} {row.max_score}
+                        </span>
                       </div>
-                      <h3 className="font-semibold text-base" style={{ color: C.base.text }}>
+                      <h3 className="font-semibold text-base line-clamp-2" style={{ color: C.base.text }}>
                         {row.title}
                       </h3>
-                      <div className="text-xs mt-1" style={{ color: C.base.textMuted }}>
-                        {row.subject_name ? `${row.subject_name} - ` : ""}
-                        {classLabel(row) || t("Semua kelas")}
+                      <div className="text-xs mt-1 truncate" style={{ color: C.base.textMuted }}>
+                        <span style={{ color: accent, fontWeight: 600 }}>
+                          {row.subject_name || t("Umum")}
+                        </span>
+                        {" · "}
+                        <span>{classLabel(row) || t("Semua kelas")}</span>
                       </div>
                     </div>
                     <div className="text-right shrink-0">
                       <div
-                        className="text-2xl font-bold"
+                        className="text-2xl font-bold tabular-nums leading-none"
                         style={{ color: C.brand.main, fontFamily: "var(--font-serif)" }}
                       >
                         {total}
                       </div>
-                      <div className="text-[11px]" style={{ color: C.base.textFaint }}>
+                      <div className="text-[11px] mt-1" style={{ color: C.base.textFaint }}>
                         {t("dikumpulkan")}
                       </div>
                     </div>
                   </div>
 
                   {row.due_at && (
-                    <div className="text-xs" style={{ color: C.base.textFaint }}>
+                    <div className="text-xs tabular-nums" style={{ color: C.base.textFaint }}>
                       {t("Tenggat")}: {formatDateTime(row.due_at)}
-                      {!row.allow_late_submission && ` - ${t("tanpa pengumpulan terlambat")}`}
+                      {!row.allow_late_submission && ` · ${t("tanpa terlambat")}`}
                     </div>
                   )}
 
                   {total > 0 && (
                     <div>
                       <div
-                        className="flex justify-between text-xs mb-1"
+                        className="flex justify-between text-xs mb-1 tabular-nums"
                         style={{ color: C.base.textMuted }}
                       >
                         <span>{t("Sudah Dinilai")}</span>
@@ -822,7 +910,7 @@ export default function TeacherAssignmentsPage() {
                           {graded}/{total}
                         </span>
                       </div>
-                      <div className="h-1.5 rounded-full" style={{ background: C.base.surfaceSoft }}>
+                      <div className="h-1.5 rounded-full overflow-hidden" style={{ background: C.base.surfaceSoft }}>
                         <div
                           className="h-full rounded-full transition-all"
                           style={{ width: `${pct}%`, background: C.ok.main }}
@@ -831,7 +919,10 @@ export default function TeacherAssignmentsPage() {
                     </div>
                   )}
 
-                  <div className="flex gap-2 mt-auto">
+                  <div
+                    className="flex flex-wrap gap-2 pt-3 mt-auto"
+                    style={{ borderTop: `1px solid ${C.base.borderLight}` }}
+                  >
                     <Btn
                       size="sm"
                       className="flex-1"
@@ -851,8 +942,82 @@ export default function TeacherAssignmentsPage() {
                   </div>
                 </div>
               );
-            })}
-          </div>
+            };
+
+            return (
+              <>
+                {viewMode === "grid" && (
+                  <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                    {table.rows.map((row) => renderAssignmentCard(row))}
+                  </div>
+                )}
+
+                {viewMode === "dock" && (
+                  <CollectionDockStage
+                    items={table.rows}
+                    getKey={(r) => r.id}
+                    dockTitle={t("Dock Tugas")}
+                    getTileLabel={(r) => r.title}
+                    renderStage={(row) => renderAssignmentCard(row, true)}
+                    renderDockTile={(row) => {
+                      const cfg = taskTypeConfig(row.task_type);
+                      return (
+                        <div className="flex flex-col gap-1.5">
+                          <div className="flex items-center justify-between gap-1.5">
+                            <span className="text-[10px] font-semibold truncate" style={{ color: cfg.color }}>
+                              {cfg.label}
+                            </span>
+                            <span className="text-[11px] font-bold tabular-nums" style={{ color: C.brand.main }}>
+                              {row.submission_count ?? 0}
+                            </span>
+                          </div>
+                          <div className="text-xs font-semibold line-clamp-1" style={{ color: C.base.text }}>
+                            {row.title}
+                          </div>
+                          <div className="text-[11px] truncate" style={{ color: C.base.textFaint }}>
+                            {row.subject_name || classLabel(row) || t("Semua kelas")}
+                          </div>
+                        </div>
+                      );
+                    }}
+                  />
+                )}
+
+                {viewMode === "coverflow" && (
+                  <CollectionCoverFlowStage
+                    items={table.rows}
+                    getKey={(r) => r.id}
+                    getTitle={(r) => r.title}
+                    getSubtitle={(r) =>
+                      `${taskTypeConfig(r.task_type).label} · ${r.subject_name || t("Umum")} · ${
+                        r.submission_count ?? 0
+                      } dikumpulkan`
+                    }
+                    cardWidth={420}
+                    stageHeight={380}
+                    renderCard={(row, { isCenter }) => (
+                      <div
+                        style={{
+                          boxShadow: isCenter ? S.elevated : S.card,
+                          borderRadius: 16,
+                          border: isCenter ? `1px solid ${alpha(C.brand.main, 45)}` : undefined,
+                        }}
+                      >
+                        {renderAssignmentCard(row, true)}
+                      </div>
+                    )}
+                  />
+                )}
+
+                <div
+                  className="cbt-card rounded-2xl overflow-hidden"
+                  style={{ background: C.base.surface, border: `1px solid ${C.base.border}`, boxShadow: S.card }}
+                >
+                  <TablePagination {...table.paginationProps} style={{ borderTop: "none" }} />
+                </div>
+              </>
+            );
+          })()}
         </div>
       )}
       {/* -- Tab 2: submissions ---------------------------------------- */}
@@ -1057,7 +1222,7 @@ export default function TeacherAssignmentsPage() {
               )}
 
               <div className="space-y-3">
-                {filteredSubs.map((sub) => {
+                {subsTable.rows.map((sub) => {
                   const hasSubmission = !!sub.submission_id;
                   const graded = sub.status === "graded";
                   const returned = sub.status === "returned";
@@ -1336,6 +1501,14 @@ export default function TeacherAssignmentsPage() {
                   );
                 })}
               </div>
+              {subsTable.total > 0 && (
+                <div
+                  className="cbt-card rounded-2xl overflow-hidden"
+                  style={{ background: C.base.surface, border: `1px solid ${C.base.border}`, boxShadow: S.card }}
+                >
+                  <TablePagination {...subsTable.paginationProps} style={{ borderTop: "none" }} />
+                </div>
+              )}
             </>
           )}
         </div>

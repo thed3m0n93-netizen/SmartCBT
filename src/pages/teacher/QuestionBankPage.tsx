@@ -1,4 +1,4 @@
-import { useState, useEffect, useMemo, useRef } from "react";
+import { Fragment, useState, useEffect, useMemo, useRef } from "react";
 import {
   fetchQuestions,
   fetchQuestionBanks,
@@ -38,10 +38,16 @@ import BankCard, {
 } from "../../components/BankCard";
 import { BookOpen, FileSpreadsheet, FolderKanban, Sparkles, Upload, X } from "lucide-react";
 import { Btn, Chip, Card, SectionCard, controlStyle } from "../../components/ui";
-import { TablePagination } from "../../components/DataTable";
+import { ResultCount, TablePagination } from "../../components/DataTable";
 import { useDataTable, type Accessors } from "../../hooks/useDataTable";
-import { C, R, S, alpha } from "../../styles/tokens";
+import { C, S, alpha } from "../../styles/tokens";
 import { AiProviderActiveBadge } from "../../components/AiProviderWidget";
+import {
+  CollectionCoverFlowStage,
+  CollectionDockStage,
+  ViewModeSwitcher,
+  useViewMode,
+} from "../../components/CollectionViews";
 
 /** UI type → DB `question_type` enum. */
 const DB_TYPE: Record<QType, string> = {
@@ -79,8 +85,10 @@ const MEDIA_ACCEPT: Record<Exclude<MediaKind, "none">, string> = {
   video: "video/*",
 };
 
+type QuestionSortKey = "subject" | "topic" | "type" | "difficulty" | "points" | "usage";
+
 /** Sort accessors for the question list (subject/topic/type/difficulty/points). */
-const QUESTION_ACCESSORS: Accessors<Question, "subject" | "topic" | "type" | "difficulty" | "points" | "usage"> = {
+const QUESTION_ACCESSORS: Accessors<Question, QuestionSortKey> = {
   subject: (q) => q.subject,
   topic: (q) => q.topic,
   type: (q) => typeConfig[q.type].label,
@@ -396,6 +404,8 @@ export default function QuestionBankPage() {
   const [showBanks, setShowBanks] = useState(true);
   const [selectedBankId, setSelectedBankId] = useState<string | null>(null);
   const [bankSubjectFilter, setBankSubjectFilter] = useState("All");
+  const [bankViewMode, setBankViewMode] = useViewMode("smartcbt:view:question-banks", "grid");
+  const [questionViewMode, setQuestionViewMode] = useViewMode("smartcbt:view:questions", "grid");
 
   // ── Edit question bank (rename / move subject) ──────────────────────────
   const [showEditBankModal, setShowEditBankModal] = useState(false);
@@ -947,6 +957,16 @@ export default function QuestionBankPage() {
   const bankStats = useMemo(() => computeBankStats(rawQuestions), [rawQuestions]);
   const selectedBank = banks.find((b) => b.id === selectedBankId) ?? null;
 
+  const filteredBanks = useMemo(
+    () => banks.filter((b) => bankSubjectFilter === "All" || b.subject_name === bankSubjectFilter),
+    [banks, bankSubjectFilter],
+  );
+
+  const banksTable = useDataTable(filteredBanks, {
+    pageSize: 9,
+    pageSizeOptions: [6, 9, 18, 36],
+  });
+
   const filtered = useMemo(
     () =>
       questions.filter((q) => {
@@ -960,13 +980,25 @@ export default function QuestionBankPage() {
     [questions, selectedBankId, selectedSubject, selectedType, selectedDifficulty, search],
   );
 
-  // Client-side sorting + pagination for the question list (page 25 default —
-  // rows are tall, so the left column scrolls comfortably).
-  const table = useDataTable(filtered, {
-    pageSize: 25,
+  // Client-side sorting + pagination for the question list.
+  const table = useDataTable<Question, QuestionSortKey>(filtered, {
+    pageSize: 12,
+    pageSizeOptions: [12, 25, 50, 100],
     initialSort: { key: "subject", dir: "asc" },
     accessors: QUESTION_ACCESSORS,
   });
+
+  const activeQuestionIndex = useMemo(() => {
+    if (!selectedQ || table.rows.length === 0) return 0;
+    const idx = table.rows.findIndex((q) => q.id === selectedQ.id);
+    return idx >= 0 ? idx : 0;
+  }, [selectedQ, table.rows]);
+
+  const activeBankIndex = useMemo(() => {
+    if (!selectedBankId || banksTable.rows.length === 0) return 0;
+    const idx = banksTable.rows.findIndex((b) => b.id === selectedBankId);
+    return idx >= 0 ? idx : 0;
+  }, [selectedBankId, banksTable.rows]);
 
   return (
     <div className="space-y-5">
@@ -1146,24 +1178,39 @@ export default function QuestionBankPage() {
         </button>
 
         {showBanks && (
-          <div className="px-4 sm:px-5 pb-5">
-            {banks.length > 1 && (
-              <div className="flex flex-wrap gap-1.5 mb-4">
-                {["All", ...Array.from(new Set(banks.map((b) => b.subject_name ?? "").filter((s) => s.length > 0)))].map((s) => (
-                  <button
-                    key={s}
-                    onClick={() => setBankSubjectFilter(s)}
-                    className="px-3 py-1.5 rounded-full text-xs font-medium transition-all"
-                    style={{
-                      background: bankSubjectFilter === s ? C.base.dark : C.base.surfaceSoft,
-                      color: bankSubjectFilter === s ? "#FFFFFF" : C.base.textMenu,
-                    }}
-                  >
-                    {s}
-                  </button>
-                ))}
+          <div className="px-4 sm:px-5 pb-5 space-y-4">
+            {banks.length > 0 && (
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                {banks.length > 1 ? (
+                  <div className="flex flex-wrap gap-1.5">
+                    {["All", ...Array.from(new Set(banks.map((b) => b.subject_name ?? "").filter((s) => s.length > 0)))].map((s) => (
+                      <button
+                        key={s}
+                        type="button"
+                        onClick={() => {
+                          setBankSubjectFilter(s);
+                          banksTable.reset();
+                        }}
+                        className="px-3 py-1.5 rounded-full text-xs font-medium transition-all"
+                        style={{
+                          background: bankSubjectFilter === s ? C.base.dark : C.base.surfaceSoft,
+                          color: bankSubjectFilter === s ? "#FFFFFF" : C.base.textMenu,
+                        }}
+                      >
+                        {s}
+                      </button>
+                    ))}
+                  </div>
+                ) : (
+                  <div />
+                )}
+                <div className="flex items-center gap-2 ml-auto">
+                  <ResultCount count={filteredBanks.length} label={`${filteredBanks.length} bank`} />
+                  <ViewModeSwitcher compact value={bankViewMode} onChange={setBankViewMode} />
+                </div>
               </div>
             )}
+
             {banks.length === 0 ? (
               <div className="text-center py-8 rounded-xl flex flex-col items-center" style={{ background: C.base.surfaceMuted }}>
                 <FolderKanban className="w-8 h-8 mb-2" style={{ color: C.base.textFaint }} />
@@ -1171,13 +1218,85 @@ export default function QuestionBankPage() {
                   {t("Belum ada bank soal — buat bank pertama untuk mulai menambah soal.")}
                 </p>
               </div>
-            ) : (
+            ) : bankViewMode === "grid" ? (
               <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-3">
-                {banks
-                  .filter((b) => bankSubjectFilter === "All" || b.subject_name === bankSubjectFilter)
-                  .map((b) => (
+                {banksTable.rows.map((b) => (
+                  <BankCard
+                    key={b.id}
+                    bank={b}
+                    stats={bankStats.get(b.id) ?? emptyBankStats()}
+                    isSelected={selectedBankId === b.id}
+                    onSelect={() => (selectedBankId === b.id ? clearBankFilter() : selectBank(b))}
+                    onCreateQuestion={() => openCreateQuestionFor(b.id)}
+                    onImport={() => openImportForBank(b.id)}
+                    onEdit={() => openEditBank(b)}
+                    onDelete={() => handleDeleteBank(b)}
+                  />
+                ))}
+              </div>
+            ) : bankViewMode === "dock" ? (
+              <CollectionDockStage
+                items={banksTable.rows}
+                getKey={(b) => b.id}
+                activeIndex={activeBankIndex}
+                onActiveIndexChange={(idx) => {
+                  const target = banksTable.rows[idx];
+                  if (target && selectedBankId && selectedBankId !== target.id) {
+                    selectBank(target);
+                  }
+                }}
+                dockTitle={t("Dock Bank Soal")}
+                getTileLabel={(b) => b.title}
+                renderStage={(b) => (
+                  <BankCard
+                    bank={b}
+                    stats={bankStats.get(b.id) ?? emptyBankStats()}
+                    isSelected={selectedBankId === b.id}
+                    onSelect={() => (selectedBankId === b.id ? clearBankFilter() : selectBank(b))}
+                    onCreateQuestion={() => openCreateQuestionFor(b.id)}
+                    onImport={() => openImportForBank(b.id)}
+                    onEdit={() => openEditBank(b)}
+                    onDelete={() => handleDeleteBank(b)}
+                  />
+                )}
+                renderDockTile={(b) => {
+                  const st = bankStats.get(b.id) ?? emptyBankStats();
+                  return (
+                    <div className="flex flex-col gap-1">
+                      <div className="flex items-center justify-between gap-1">
+                        <span className="text-[11px] font-semibold truncate" style={{ color: C.brand.dark }}>
+                          {b.subject_name || t("Umum")}
+                        </span>
+                        <span className="text-[11px] font-bold tabular-nums" style={{ color: C.base.text }}>
+                          {st.total}
+                        </span>
+                      </div>
+                      <div className="text-xs font-semibold line-clamp-1" style={{ color: C.base.text }}>
+                        {b.title}
+                      </div>
+                      <div className="text-[11px] truncate" style={{ color: C.base.textFaint }}>
+                        {b.teacher_name ?? "—"}
+                      </div>
+                    </div>
+                  );
+                }}
+              />
+            ) : (
+              <CollectionCoverFlowStage
+                items={banksTable.rows}
+                getKey={(b) => b.id}
+                compact
+                cardWidth={350}
+                stageHeight={310}
+                activeIndex={activeBankIndex}
+                getTitle={(b) => b.title}
+                getSubtitle={(b) => {
+                  const st = bankStats.get(b.id) ?? emptyBankStats();
+                  return `${b.subject_name ?? t("Umum")} · ${st.total} ${t("soal")}`;
+                }}
+                renderCard={(b, { isCenter }) => (
+                  <div style={{ boxShadow: isCenter ? S.elevated : S.card, borderRadius: 16 }}>
                     <BankCard
-                      key={b.id}
                       bank={b}
                       stats={bankStats.get(b.id) ?? emptyBankStats()}
                       isSelected={selectedBankId === b.id}
@@ -1187,375 +1306,500 @@ export default function QuestionBankPage() {
                       onEdit={() => openEditBank(b)}
                       onDelete={() => handleDeleteBank(b)}
                     />
-                  ))}
+                  </div>
+                )}
+              />
+            )}
+
+            {banksTable.totalPages > 1 && (
+              <div className="rounded-xl overflow-hidden" style={{ border: `1px solid ${C.base.borderLight}` }}>
+                <TablePagination {...banksTable.paginationProps} style={{ borderTop: "none" }} />
               </div>
             )}
           </div>
         )}
       </div>
 
-      <div className="flex flex-col lg:flex-row gap-5 lg:h-[calc(100vh-280px)] lg:min-h-[560px] overflow-visible relative">
-        {/* Left: filters + list */}
-        <div className="flex flex-col gap-4 w-full lg:w-[440px] xl:w-[500px] lg:shrink-0 overflow-visible relative z-10">
-          {/* Search */}
+      {/* Unified Questions Filter & View Bar */}
+      <div
+        className="cbt-card rounded-2xl p-4 space-y-3"
+        style={{ background: C.base.surface, border: `1px solid ${C.base.border}`, boxShadow: S.card }}
+      >
+        <div className="flex flex-wrap items-center gap-2.5">
           <input
-            type="text"
-            placeholder="Search questions…"
+            type="search"
+            placeholder={t("Cari teks soal atau topik…")}
             value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            className="w-full px-4 py-3 rounded-lg text-sm outline-none"
-            style={{ border: `1px solid ${C.base.border}`, background: C.base.surface, color: C.base.text, fontSize: 14 }}
-          />
-
-          {/* Filters */}
-          <div className="rounded-xl p-4 space-y-4" style={{ background: C.base.surface, border: `1px solid ${C.base.border}`, minHeight: 150 }}>
-            <div>
-              <div className="text-xs font-semibold uppercase tracking-wide mb-2" style={{ color: C.base.textFaint }}>
-                Subject
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {subjectNames.map((s) => (
-                  <Chip
-                    key={s}
-                    active={selectedSubject === s}
-                    color={C.brand.main}
-                    onClick={() => setSelectedSubject(s)}
-                  >
-                    {s}
-                  </Chip>
-                ))}
-              </div>
-            </div>
-            <div>
-              <div className="text-xs font-semibold uppercase tracking-wide mb-2" style={{ color: C.base.textFaint }}>
-                Type
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                <Chip
-                  active={selectedType === "all"}
-                  color={C.brand.main}
-                  onClick={() => setSelectedType("all")}
-                >
-                  All Types
-                </Chip>
-                {(Object.keys(typeConfig) as QType[]).map((t) => (
-                    <Chip
-                      key={t}
-                      active={selectedType === t}
-                      color={typeConfig[t].color}
-                      onClick={() => setSelectedType(t)}
-                    >
-                      {typeConfig[t].icon} {typeConfig[t].label}
-                    </Chip>
-                  ))}
-              </div>
-            </div>
-            <div>
-              <div className="text-xs font-semibold uppercase tracking-wide mb-2" style={{ color: C.base.textFaint }}>
-                Difficulty
-              </div>
-              <div className="flex flex-wrap gap-1.5">
-                {difficulties.map((d) => (
-                  <Chip
-                    key={d}
-                    active={selectedDifficulty === d}
-                    color={d === "all" ? C.brand.main : difficultyConfig[d as Difficulty].color}
-                    onClick={() => setSelectedDifficulty(d)}
-                  >
-                    {d === "all" ? "All" : d.charAt(0).toUpperCase() + d.slice(1)}
-                  </Chip>
-                ))}
-              </div>
-            </div>
-          </div>
-
-          {/* List */}
-          <div className="flex-1 overflow-y-auto rounded-xl" style={{ border: `1px solid ${C.base.border}`, background: C.base.surface, minHeight: 360 }}>
-            {loading && (
-              <div className="p-8 text-center text-sm" style={{ color: C.base.textFaint, background: C.base.surface }}>
-                Loading questions from database…
-              </div>
-            )}
-            {!loading && loadError && (
-              <div className="p-8 text-center text-sm" style={{ color: C.danger.main, background: C.base.surface }}>
-                Failed to load questions: {loadError}
-              </div>
-            )}
-            {!loading && !loadError && filtered.length === 0 && (
-              <div className="p-8 text-center text-sm" style={{ color: C.base.textFaint, background: C.base.surface }}>
-                No questions match your filters.
-              </div>
-            )}
-              <div className="divide-y" style={{ background: C.base.surface, borderColor: C.base.borderLight }}>
-                {table.rows.map((q) => (
-                  <button
-                    key={q.id}
-                    onClick={() => setSelectedQ(q)}
-                    className="w-full text-left px-4 py-4 cbt-row-hover transition-colors"
-                    style={{
-                      background: selectedQ?.id === q.id ? C.brand.bg : undefined,
-                      borderLeft: selectedQ?.id === q.id ? `3px solid ${C.brand.main}` : "3px solid transparent",
-                      minHeight: 92,
-                    }}
-                  >
-                    <div className="flex items-start justify-between gap-2 mb-2">
-                      <Chip
-                        color={typeConfig[q.type].color}
-                        outline
-                      >
-                        {typeConfig[q.type].icon} {typeConfig[q.type].label}
-                      </Chip>
-                      <span
-                        className="text-xs font-medium shrink-0"
-                        style={{ color: difficultyConfig[q.difficulty].color }}
-                      >
-                        {q.points} pts
-                      </span>
-                    </div>
-                    <p className="text-sm line-clamp-2 mb-2 leading-6" style={{ color: C.base.text }}>
-                      <MathText content={q.text} formula={q.formulaLatex} />
-                    </p>
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <span className="text-xs" style={{ color: C.base.textMuted }}>
-                        {q.subject}
-                      </span>
-                      <span style={{ color: C.base.border }}>·</span>
-                      <span className="text-xs" style={{ color: C.base.textMuted }}>
-                        {q.topic}
-                      </span>
-                      <span style={{ color: C.base.border }}>·</span>
-                      <span className="text-xs" style={{ color: C.base.textMuted }}>
-                        Used {q.usageCount}×
-                      </span>
-                      {q.hasLatex && <Chip color={C.warn.main} size="sm">LaTeX</Chip>}
-                      {q.hasAudio && <Chip color={C.warn.main} size="sm">🔊</Chip>}
-                      {q.aiSource === "materi" && <Chip color={C.ok.main} size="sm">📚 materi</Chip>}
-                      {q.aiSource === "campuran" && <Chip color={C.warn.main} size="sm">± campuran</Chip>}
-                    </div>
-                  </button>
-                ))}
-              </div>
-          </div>
-          <TablePagination
-            {...table.paginationProps}
-            style={{
-              border: `1px solid ${C.base.border}`,
-              borderTop: 0,
-              borderRadius: `0 0 ${R.card} ${R.card}`,
+            onChange={(e) => {
+              setSearch(e.target.value);
+              table.reset();
             }}
+            aria-label={t("Cari soal")}
+            className="flex-1 min-w-[220px] px-3.5 py-2 rounded-xl text-sm outline-none"
+            style={controlStyle}
           />
-        </div>
-
-        {/* Right: preview */}
-        {selectedQ ? (
-          <div
-            className="flex-1 rounded-xl overflow-y-auto p-6"
-            style={{ background: C.base.surface, border: `1px solid ${C.base.border}` }}
+          <select
+            value={selectedSubject}
+            onChange={(e) => {
+              setSelectedSubject(e.target.value);
+              table.reset();
+            }}
+            aria-label={t("Filter mata pelajaran")}
+            className="px-3 py-2 rounded-xl text-sm outline-none min-h-[40px]"
+            style={{ ...controlStyle, width: "auto" }}
           >
-                <div
-                    className="flex items-start justify-between mb-5"
-                    style={{ gap: 12 }}
-                  >
-                    <div className="flex items-center gap-2 flex-wrap">
-                      <Chip
-                        color={typeConfig[selectedQ.type].color}
-                        outline
-                      >
-                        {typeConfig[selectedQ.type].icon} {typeConfig[selectedQ.type].label}
-                      </Chip>
-                      <Chip
-                        color={difficultyConfig[selectedQ.difficulty].color}
-                        outline
-                      >
-                        {difficultyConfig[selectedQ.difficulty].label}
-                      </Chip>
-                      <Chip color={C.ok.main}>
-                        {selectedQ.points} points
-                      </Chip>
-                    </div>
-                    <div className="flex gap-2">
-                      <Btn variant="ghost" size="sm" onClick={() => openEditQuestion(selectedQ)}>
-                        Edit
-                      </Btn>
-                      <Btn variant="danger" size="sm" onClick={() => handleDeleteQuestion(selectedQ)}>
-                        Delete
-                      </Btn>
-                    </div>
-                  </div>
+            {subjectNames.map((s) => (
+              <option key={s} value={s}>
+                {s === "All" ? t("Semua Mapel") : s}
+              </option>
+            ))}
+          </select>
+          <select
+            value={selectedType}
+            onChange={(e) => {
+              setSelectedType(e.target.value as QType | "all");
+              table.reset();
+            }}
+            aria-label={t("Filter tipe soal")}
+            className="px-3 py-2 rounded-xl text-sm outline-none min-h-[40px]"
+            style={{ ...controlStyle, width: "auto" }}
+          >
+            <option value="all">{t("Semua Tipe")}</option>
+            {(Object.keys(typeConfig) as QType[]).map((qt) => (
+              <option key={qt} value={qt}>
+                {typeConfig[qt].label}
+              </option>
+            ))}
+          </select>
+          <select
+            value={selectedDifficulty}
+            onChange={(e) => {
+              setSelectedDifficulty(e.target.value as Difficulty | "all");
+              table.reset();
+            }}
+            aria-label={t("Filter tingkat kesulitan")}
+            className="px-3 py-2 rounded-xl text-sm outline-none min-h-[40px]"
+            style={{ ...controlStyle, width: "auto" }}
+          >
+            {difficulties.map((d) => (
+              <option key={d} value={d}>
+                {d === "all" ? t("Semua Kesulitan") : d.charAt(0).toUpperCase() + d.slice(1)}
+              </option>
+            ))}
+          </select>
+          <select
+            value={table.sort ? `${table.sort.key}:${table.sort.dir}` : "subject:asc"}
+            onChange={(e) => {
+              const [key, dir] = e.target.value.split(":");
+              if (!key) return;
+              table.setSort({ key: key as "subject" | "topic" | "type" | "difficulty" | "points" | "usage", dir: dir as "asc" | "desc" });
+            }}
+            aria-label={t("Urutkan soal")}
+            className="px-3 py-2 rounded-xl text-sm outline-none min-h-[40px]"
+            style={{ ...controlStyle, width: "auto" }}
+          >
+            <option value="subject:asc">{t("Urut: Mapel")}</option>
+            <option value="topic:asc">{t("Urut: Topik")}</option>
+            <option value="type:asc">{t("Urut: Tipe")}</option>
+            <option value="difficulty:asc">{t("Urut: Kesulitan")}</option>
+            <option value="points:desc">{t("Bobot tertinggi")}</option>
+          </select>
+          <div className="flex items-center gap-2.5 ml-auto flex-wrap">
+            <ResultCount count={filtered.length} label={`${filtered.length} soal`} />
+            <ViewModeSwitcher value={questionViewMode} onChange={setQuestionViewMode} />
+          </div>
+        </div>
+      </div>
 
-            <div className="text-xs mb-2" style={{ color: C.base.textFaint }}>
-              {selectedQ.subject} · {selectedQ.topic} · Used in {selectedQ.usageCount} exam(s) · ID: {selectedQ.id}
-            </div>
-
-            <div
-              className="text-base mb-6 p-4 rounded-lg leading-relaxed"
-              style={{ color: C.base.text, background: C.base.surfaceMuted, fontFamily: selectedQ.hasLatex ? "var(--font-mono)" : "inherit" }}
-            >
-              <MathText content={selectedQ.text} formula={selectedQ.formulaLatex} />
-            </div>
-
-            {selectedQ.mediaType && selectedQ.mediaType !== "none" && selectedQ.mediaUrl && (
-              <div className="mb-4">
-                <QuestionMedia mediaType={selectedQ.mediaType} mediaUrl={selectedQ.mediaUrl} maxHeight={280} />
-                <div className="text-[11px] mt-1.5 flex items-center gap-2" style={{ color: C.base.textFaint }}>
-                  <span>🔗</span>
-                  <a
-                    href={selectedQ.mediaUrl}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="truncate"
-                    style={{ color: C.brand.main, wordBreak: "break-all" }}
-                  >
-                    {selectedQ.mediaUrl}
-                  </a>
-                </div>
-              </div>
-            )}
-
-            {selectedQ.hasLatex && (
+      {(() => {
+        const renderQuestionPreviewPane = (q: Question | null) => {
+          if (!q) {
+            return (
               <div
-                className="text-xs px-3 py-2 rounded-lg mb-4 flex items-center gap-2"
-                style={{ background: C.warn.bg, color: C.warn.dark, border: `1px solid ${C.warn.border}` }}
+                className="flex-1 rounded-2xl flex items-center justify-center min-h-[240px]"
+                style={{ background: C.base.surface, border: `1px solid ${C.base.border}`, boxShadow: S.card }}
               >
-                <span>∑</span>
-                <span>Contains LaTeX mathematical notation — rendered via MathJax in exam view</span>
-              </div>
-            )}
-
-            {selectedQ.type === "single" && selectedQ.options && (
-              <div className="space-y-2.5">
-                <div className="text-xs font-semibold uppercase tracking-wide mb-3" style={{ color: C.base.textFaint }}>
-                  Answer Options
+                <div className="text-center flex flex-col items-center p-6">
+                  <BookOpen className="w-9 h-9 mb-2.5" style={{ color: C.base.textFaint }} />
+                  <p className="text-sm" style={{ color: C.base.textFaint }}>{t("Pilih soal untuk pratinjau lengkap")}</p>
                 </div>
-                {selectedQ.options.map((opt, i) => {
-                  const isCorrect = opt === selectedQ.answer;
-                  return (
-                    <div
-                      key={i}
-                      className="flex items-center gap-3 p-3 rounded-lg"
-                      style={{
-                        background: isCorrect ? C.ok.bgLight : C.base.surfaceMuted,
-                        border: `1px solid ${isCorrect ? C.ok.border : C.base.border}`,
-                      }}
+              </div>
+            );
+          }
+
+          return (
+            <div
+              className="rounded-2xl p-5 sm:p-6"
+              style={{ background: C.base.surface, border: `1px solid ${C.base.border}`, boxShadow: S.card }}
+            >
+              <div className="flex items-start justify-between gap-3 flex-wrap mb-4">
+                <div className="flex items-center gap-2 flex-wrap text-xs font-medium">
+                  <span className="font-semibold" style={{ color: typeConfig[q.type].color }}>
+                    {typeConfig[q.type].icon} {typeConfig[q.type].label}
+                  </span>
+                  <span style={{ color: C.base.textFaint }}>·</span>
+                  <span className="font-semibold" style={{ color: difficultyConfig[q.difficulty].color }}>
+                    {difficultyConfig[q.difficulty].label}
+                  </span>
+                  <span style={{ color: C.base.textFaint }}>·</span>
+                  <span className="tabular-nums font-semibold" style={{ color: C.ok.dark }}>
+                    {q.points} pts
+                  </span>
+                </div>
+                <div className="flex gap-2">
+                  <Btn variant="ghost" size="sm" onClick={() => openEditQuestion(q)}>
+                    {t("Edit")}
+                  </Btn>
+                  <Btn variant="danger" size="sm" onClick={() => handleDeleteQuestion(q)}>
+                    {t("Delete")}
+                  </Btn>
+                </div>
+              </div>
+
+              <div className="text-xs mb-3" style={{ color: C.base.textFaint }}>
+                {q.subject} · {q.topic} · Used in {q.usageCount} exam(s) · ID: {q.id}
+              </div>
+
+              <div
+                className="text-base mb-5 p-4 rounded-xl leading-relaxed"
+                style={{ color: C.base.text, background: C.base.surfaceMuted, fontFamily: q.hasLatex ? "var(--font-mono)" : "inherit" }}
+              >
+                <MathText content={q.text} formula={q.formulaLatex} />
+              </div>
+
+              {q.mediaType && q.mediaType !== "none" && q.mediaUrl && (
+                <div className="mb-4">
+                  <QuestionMedia mediaType={q.mediaType} mediaUrl={q.mediaUrl} maxHeight={260} />
+                  <div className="text-[11px] mt-1.5 flex items-center gap-2" style={{ color: C.base.textFaint }}>
+                    <a
+                      href={q.mediaUrl}
+                      target="_blank"
+                      rel="noreferrer"
+                      className="truncate underline"
+                      style={{ color: C.brand.main, wordBreak: "break-all" }}
                     >
+                      {q.mediaUrl}
+                    </a>
+                  </div>
+                </div>
+              )}
+
+              {q.hasLatex && (
+                <div
+                  className="text-xs px-3 py-2 rounded-lg mb-4 flex items-center gap-2"
+                  style={{ background: C.warn.bg, color: C.warn.dark, border: `1px solid ${C.warn.border}` }}
+                >
+                  <span>∑</span>
+                  <span>Contains LaTeX mathematical notation — rendered via KaTeX in exam view</span>
+                </div>
+              )}
+
+              {q.type === "single" && q.options && (
+                <div className="space-y-2">
+                  <div className="text-xs font-semibold uppercase tracking-wide mb-2" style={{ color: C.base.textFaint }}>
+                    Answer Options
+                  </div>
+                  {q.options.map((opt, i) => {
+                    const isCorrect = opt === q.answer;
+                    return (
                       <div
-                        className="w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold shrink-0"
+                        key={i}
+                        className="flex items-center gap-3 p-3 rounded-xl"
                         style={{
-                          background: isCorrect ? C.ok.main : C.base.border,
-                          color: isCorrect ? "#FFFFFF" : C.base.textMuted,
+                          background: isCorrect ? C.ok.bgLight : C.base.surfaceMuted,
+                          border: `1px solid ${isCorrect ? C.ok.border : C.base.border}`,
                         }}
                       >
-                        {["A", "B", "C", "D", "E"][i]}
+                        <div
+                          className="w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold shrink-0"
+                          style={{
+                            background: isCorrect ? C.ok.main : C.base.border,
+                            color: isCorrect ? "#FFFFFF" : C.base.textMuted,
+                          }}
+                        >
+                          {["A", "B", "C", "D", "E"][i]}
+                        </div>
+                        <span className="text-sm" style={{ color: C.base.text, fontFamily: "var(--font-mono)" }}>
+                          {opt}
+                        </span>
+                        {isCorrect && <span className="ml-auto text-xs font-medium shrink-0" style={{ color: C.ok.main }}>✓ Correct</span>}
                       </div>
-                      <span className="text-sm" style={{ color: C.base.text, fontFamily: "var(--font-mono)" }}>
-                        {opt}
-                      </span>
-                      {isCorrect && <span className="ml-auto text-xs font-medium" style={{ color: C.ok.main }}>✓ Correct</span>}
-                    </div>
-                  );
-                })}
-              </div>
-            )}
-
-            {selectedQ.type === "multiple" && selectedQ.options && (
-              <div className="space-y-2.5">
-                <div className="text-xs font-semibold uppercase tracking-wide mb-3" style={{ color: C.base.textFaint }}>
-                  Answer Options (multiple correct)
+                    );
+                  })}
                 </div>
-                {selectedQ.options.map((opt, i) => {
-                  const isCorrect = (selectedQ.answer as string[]).includes(opt);
-                  return (
+              )}
+
+              {q.type === "multiple" && q.options && (
+                <div className="space-y-2">
+                  <div className="text-xs font-semibold uppercase tracking-wide mb-2" style={{ color: C.base.textFaint }}>
+                    Answer Options (multiple correct)
+                  </div>
+                  {q.options.map((opt, i) => {
+                    const isCorrect = Array.isArray(q.answer) && q.answer.includes(opt);
+                    return (
+                      <div
+                        key={i}
+                        className="flex items-center gap-3 p-3 rounded-xl"
+                        style={{
+                          background: isCorrect ? C.ok.bgLight : C.base.surfaceMuted,
+                          border: `1px solid ${isCorrect ? C.ok.border : C.base.border}`,
+                        }}
+                      >
+                        <div
+                          className="w-5 h-5 rounded flex items-center justify-center text-xs shrink-0"
+                          style={{ background: isCorrect ? C.ok.main : C.base.border, color: isCorrect ? "#FFFFFF" : C.base.textMuted }}
+                        >
+                          {isCorrect ? "✓" : ""}
+                        </div>
+                        <span className="text-sm" style={{ color: C.base.text }}>
+                          {opt}
+                        </span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+
+              {q.type === "truefalse" && (
+                <div className="flex gap-3">
+                  {["true", "false"].map((v) => (
                     <div
-                      key={i}
-                      className="flex items-center gap-3 p-3 rounded-lg"
+                      key={v}
+                      className="flex-1 p-4 rounded-xl text-center"
                       style={{
-                        background: isCorrect ? C.ok.bgLight : C.base.surfaceMuted,
-                        border: `1px solid ${isCorrect ? C.ok.border : C.base.border}`,
+                        background: q.answer === v ? C.ok.bgLight : C.base.surfaceMuted,
+                        border: `1px solid ${q.answer === v ? C.ok.border : C.base.border}`,
                       }}
                     >
-                      <div
-                        className="w-5 h-5 rounded flex items-center justify-center text-xs shrink-0"
-                        style={{ background: isCorrect ? C.ok.main : C.base.border, color: isCorrect ? "#FFFFFF" : C.base.textMuted }}
-                      >
-                        {isCorrect ? "✓" : ""}
+                      <div className="text-2xl mb-1">{v === "true" ? "○" : "✕"}</div>
+                      <div className="text-sm font-medium" style={{ color: q.answer === v ? C.ok.main : C.base.textMuted }}>
+                        {v.charAt(0).toUpperCase() + v.slice(1)}
+                        {q.answer === v && " ✓"}
                       </div>
-                      <span className="text-sm" style={{ color: C.base.text }}>
-                        {opt}
-                      </span>
                     </div>
-                  );
-                })}
-              </div>
-            )}
-
-            {selectedQ.type === "truefalse" && (
-              <div className="flex gap-3">
-                {["true", "false"].map((v) => (
-                  <div
-                    key={v}
-                    className="flex-1 p-4 rounded-lg text-center"
-                    style={{
-                      background: selectedQ.answer === v ? C.ok.bgLight : C.base.surfaceMuted,
-                      border: `1px solid ${selectedQ.answer === v ? C.ok.border : C.base.border}`,
-                    }}
-                  >
-                    <div className="text-2xl mb-1">{v === "true" ? "○" : "✕"}</div>
-                    <div className="text-sm font-medium" style={{ color: selectedQ.answer === v ? C.ok.main : C.base.textMuted }}>
-                      {v.charAt(0).toUpperCase() + v.slice(1)}
-                      {selectedQ.answer === v && " ✓"}
-                    </div>
-                  </div>
-                ))}
-              </div>
-            )}
-
-            {selectedQ.type === "matching" && selectedQ.options && (
-              <div>
-                <div className="text-xs font-semibold uppercase tracking-wide mb-3" style={{ color: C.base.textFaint }}>
-                  Matching Pairs
-                </div>
-                <div className="grid grid-cols-2 gap-2">
-                  <div className="text-xs font-medium px-3 py-2 rounded-lg" style={{ background: C.brand.bg, color: C.brand.main }}>
-                    Term
-                  </div>
-                  <div className="text-xs font-medium px-3 py-2 rounded-lg" style={{ background: C.ok.bgLight, color: C.ok.main }}>
-                    Definition
-                  </div>
-                  {selectedQ.options.map((opt, i) => (
-                    <>
-                      <div key={`opt-${i}`} className="px-3 py-2.5 rounded-lg text-sm" style={{ background: C.base.surfaceMuted, border: `1px solid ${C.base.border}`, color: C.base.text }}>
-                        {opt}
-                      </div>
-                      <div key={`ans-${i}`} className="px-3 py-2.5 rounded-lg text-sm" style={{ background: C.ok.bgLight, border: `1px solid ${C.ok.border}`, color: C.ok.dark }}>
-                        {(selectedQ.answer as string[])[i]}
-                      </div>
-                    </>
                   ))}
                 </div>
+              )}
+
+              {q.type === "matching" && q.options && (
+                <div>
+                  <div className="text-xs font-semibold uppercase tracking-wide mb-2" style={{ color: C.base.textFaint }}>
+                    Matching Pairs
+                  </div>
+                  <div className="grid grid-cols-2 gap-2">
+                    <div className="text-xs font-medium px-3 py-2 rounded-lg" style={{ background: C.brand.bg, color: C.brand.main }}>
+                      Term
+                    </div>
+                    <div className="text-xs font-medium px-3 py-2 rounded-lg" style={{ background: C.ok.bgLight, color: C.ok.main }}>
+                      Definition
+                    </div>
+                    {q.options.map((opt, i) => (
+                      <Fragment key={i}>
+                        <div className="px-3 py-2.5 rounded-lg text-sm" style={{ background: C.base.surfaceMuted, border: `1px solid ${C.base.border}`, color: C.base.text }}>
+                          {opt}
+                        </div>
+                        <div className="px-3 py-2.5 rounded-lg text-sm" style={{ background: C.ok.bgLight, border: `1px solid ${C.ok.border}`, color: C.ok.dark }}>
+                          {Array.isArray(q.answer) ? q.answer[i] : ""}
+                        </div>
+                      </Fragment>
+                    ))}
+                  </div>
+                </div>
+              )}
+
+              {q.type === "essay" && (
+                <div
+                  className="p-4 rounded-xl text-sm"
+                  style={{ background: C.base.surfaceAlt, border: `1px solid ${C.base.border}`, color: C.base.textMuted }}
+                >
+                  <div className="text-xs font-semibold uppercase tracking-wide mb-1.5" style={{ color: C.base.textFaint }}>
+                    Essay — Manual grading required
+                  </div>
+                  <p>Students write a free-form response. Use the Grading page to score with rubric inputs.</p>
+                </div>
+              )}
+            </div>
+          );
+        };
+
+        if (loading) {
+          return (
+            <div className="cbt-card rounded-2xl p-12 text-center text-sm" style={{ background: C.base.surface, border: `1px solid ${C.base.border}`, color: C.base.textFaint }}>
+              Loading questions from database…
+            </div>
+          );
+        }
+        if (loadError) {
+          return (
+            <div className="cbt-card rounded-2xl p-12 text-center text-sm" style={{ background: C.base.surface, border: `1px solid ${C.base.border}`, color: C.danger.main }}>
+              Failed to load questions: {loadError}
+            </div>
+          );
+        }
+        if (filtered.length === 0) {
+          return (
+            <div className="cbt-card rounded-2xl p-12 text-center text-sm" style={{ background: C.base.surface, border: `1px solid ${C.base.border}`, color: C.base.textFaint }}>
+              No questions match your filters.
+            </div>
+          );
+        }
+
+        return (
+          <div className="space-y-4">
+            {questionViewMode === "grid" && (
+              <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
+                <div className="lg:col-span-7 grid grid-cols-1 md:grid-cols-2 gap-3">
+                  {table.rows.map((q) => {
+                    const active = selectedQ?.id === q.id;
+                    return (
+                      <button
+                        key={q.id}
+                        type="button"
+                        onClick={() => setSelectedQ(q)}
+                        className="cbt-card cbt-card-hover text-left rounded-2xl p-4 flex flex-col gap-2.5 transition-all"
+                        style={{
+                          background: active ? C.brand.bg : C.base.surface,
+                          border: `1px solid ${active ? C.brand.main : C.base.border}`,
+                          boxShadow: active ? `0 0 0 2px ${alpha(C.brand.main, 20)}, ${S.cardHover}` : S.card,
+                        }}
+                      >
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <span className="font-semibold truncate" style={{ color: typeConfig[q.type].color }}>
+                            {typeConfig[q.type].icon} {typeConfig[q.type].label}
+                          </span>
+                          <span className="font-semibold tabular-nums shrink-0" style={{ color: difficultyConfig[q.difficulty].color }}>
+                            {q.points} pts
+                          </span>
+                        </div>
+                        <div className="text-sm line-clamp-3 leading-relaxed" style={{ color: C.base.text }}>
+                          <MathText content={q.text} formula={q.formulaLatex} />
+                        </div>
+                        <div className="text-xs mt-auto pt-2 truncate" style={{ color: C.base.textMuted, borderTop: `1px solid ${C.base.borderLight}` }}>
+                          {q.subject} · {q.topic}
+                          {q.hasLatex ? " · LaTeX" : ""}
+                          {q.hasAudio ? " · Audio" : ""}
+                          {q.aiSource === "materi" ? " · AI Materi" : q.aiSource === "campuran" ? " · AI Campuran" : ""}
+                        </div>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                <div className="lg:col-span-5 lg:sticky lg:top-4">
+                  {renderQuestionPreviewPane(selectedQ ?? table.rows[0] ?? null)}
+                </div>
               </div>
             )}
 
-            {selectedQ.type === "essay" && (
-              <div
-                className="p-4 rounded-lg text-sm"
-                style={{ background: C.base.surfaceAlt, border: `1px solid ${C.base.border}`, color: C.base.textMuted }}
-              >
-                <div className="text-xs font-semibold uppercase tracking-wide mb-2" style={{ color: C.base.textFaint }}>
-                  Essay — Manual grading required
-                </div>
-                <p>Students write a free-form response. Use the Grading page to score with rubric inputs.</p>
+            {questionViewMode === "dock" && (
+              <CollectionDockStage
+                items={table.rows}
+                getKey={(q) => q.id}
+                activeIndex={activeQuestionIndex}
+                onActiveIndexChange={(idx) => {
+                  const target = table.rows[idx];
+                  if (target) setSelectedQ(target);
+                }}
+                dockTitle={t("Dock Soal")}
+                getTileLabel={(q, idx) => `Soal ${idx + 1}: ${q.topic}`}
+                renderStage={(q) => renderQuestionPreviewPane(q)}
+                renderDockTile={(q, { index }) => (
+                  <div className="flex flex-col gap-1.5">
+                    <div className="flex items-center justify-between gap-1">
+                      <span className="text-[11px] font-semibold truncate" style={{ color: typeConfig[q.type].color }}>
+                        {typeConfig[q.type].icon} #{index + 1}
+                      </span>
+                      <span className="text-[11px] font-semibold tabular-nums" style={{ color: difficultyConfig[q.difficulty].color }}>
+                        {q.points}p
+                      </span>
+                    </div>
+                    <div className="text-xs font-medium line-clamp-2 leading-snug" style={{ color: C.base.text }}>
+                      {q.text.replace(/\$[^$]*\$/g, "[rumus]")}
+                    </div>
+                    <div className="text-[11px] truncate" style={{ color: C.base.textFaint }}>
+                      {q.subject}
+                    </div>
+                  </div>
+                )}
+              />
+            )}
+
+            {questionViewMode === "coverflow" && (
+              <div className="space-y-4">
+                <CollectionCoverFlowStage
+                  items={table.rows}
+                  getKey={(q) => q.id}
+                  activeIndex={activeQuestionIndex}
+                  onActiveIndexChange={(idx) => {
+                    const target = table.rows[idx];
+                    if (target) setSelectedQ(target);
+                  }}
+                  getTitle={(q) => `${typeConfig[q.type].label} · ${q.subject}`}
+                  getSubtitle={(q) => `${q.topic} · ${difficultyConfig[q.difficulty].label} · ${q.points} pts`}
+                  cardWidth={430}
+                  stageHeight={370}
+                  renderCard={(q, { isCenter }) => (
+                    <div
+                      className="rounded-2xl p-5 flex flex-col gap-3"
+                      style={{
+                        background: C.base.surface,
+                        border: `1px solid ${isCenter ? C.brand.main : C.base.border}`,
+                        boxShadow: isCenter ? S.elevated : S.card,
+                        minHeight: 270,
+                      }}
+                    >
+                      <div className="flex items-center justify-between gap-2 text-xs font-semibold">
+                        <span style={{ color: typeConfig[q.type].color }}>
+                          {typeConfig[q.type].icon} {typeConfig[q.type].label}
+                        </span>
+                        <span className="tabular-nums" style={{ color: difficultyConfig[q.difficulty].color }}>
+                          {difficultyConfig[q.difficulty].label} · {q.points} pts
+                        </span>
+                      </div>
+
+                      <div
+                        className="text-sm sm:text-base p-3.5 rounded-xl line-clamp-4 leading-relaxed flex-1 flex items-center"
+                        style={{
+                          background: C.base.surfaceMuted,
+                          color: C.base.text,
+                          fontFamily: q.hasLatex ? "var(--font-mono)" : "inherit",
+                        }}
+                      >
+                        <MathText content={q.text} formula={q.formulaLatex} />
+                      </div>
+
+                      <div className="text-xs truncate" style={{ color: C.base.textMuted }}>
+                        {q.subject} · {q.topic}
+                        {q.options && q.options.length > 0 ? ` · ${q.options.length} opsi` : ""}
+                      </div>
+
+                      <div
+                        className="flex items-center gap-2 pt-3"
+                        style={{ borderTop: `1px solid ${C.base.borderLight}` }}
+                      >
+                        <Btn size="sm" variant="ghost" className="flex-1" onClick={() => openEditQuestion(q)}>
+                          {t("Edit")}
+                        </Btn>
+                        <Btn size="sm" variant="danger" className="flex-1" onClick={() => handleDeleteQuestion(q)}>
+                          {t("Delete")}
+                        </Btn>
+                      </div>
+                    </div>
+                  )}
+                />
+                {renderQuestionPreviewPane(selectedQ ?? table.rows[activeQuestionIndex] ?? null)}
               </div>
             )}
-          </div>
-        ) : (
-          <div className="flex-1 rounded-2xl flex items-center justify-center min-h-[200px]" style={{ background: C.base.surface, border: `1px solid ${C.base.border}`, boxShadow: S.card }}>
-            <div className="text-center flex flex-col items-center">
-              <BookOpen className="w-9 h-9 mb-2.5" style={{ color: C.base.textFaint }} />
-              <p className="text-sm" style={{ color: C.base.textFaint }}>Select a question to preview</p>
+
+            <div
+              className="cbt-card rounded-2xl overflow-hidden"
+              style={{ background: C.base.surface, border: `1px solid ${C.base.border}`, boxShadow: S.card }}
+            >
+              <TablePagination {...table.paginationProps} style={{ borderTop: "none" }} />
             </div>
           </div>
-        )}
-      </div>
+        );
+      })()}
 
       {/* Create Question Modal */}
       {showCreate && (

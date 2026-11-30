@@ -764,7 +764,7 @@ export async function executeMockQuery(sqlText: string, params: any[] = []): Pro
   if (/select count\(\*\) as count from subjects/i.test(sql)) {
     return [{ count: store.subjects.length }];
   }
-  if (/select count\(\*\) as count from exams/i.test(sql)) {
+  if (/^select count\(\*\) as count from exams\b/i.test(sql)) {
     return [{ count: store.exams.length }];
   }
 
@@ -857,7 +857,7 @@ export async function executeMockQuery(sqlText: string, params: any[] = []): Pro
     const qb = store.question_banks.find((b) => String(b.id) === String(params[0]));
     return qb ? [{ ...qb }] : [];
   }
-  if (lower.includes("from question_banks") && !/^select count\(/i.test(sql)) {
+  if (lower.includes("from question_banks") && !lower.includes("from exams") && !/^select count\(/i.test(sql)) {
     return store.question_banks.map((qb) => {
       const subj = store.subjects.find((s) => Number(s.id) === Number(qb.subject_id));
       const teacher = store.users.find((u) => String(u.id) === String(qb.teacher_id));
@@ -921,7 +921,12 @@ export async function executeMockQuery(sqlText: string, params: any[] = []): Pro
     store.questions = store.questions.filter((q) => String(q.id) !== String(params[0]));
     return [];
   }
-  if (lower.includes("from questions") && !/^select count\(/i.test(sql)) {
+  if (
+    lower.includes("from questions") &&
+    !lower.includes("from exams") &&
+    !lower.includes("from question_banks") &&
+    !/^select count\(/i.test(sql)
+  ) {
     const enrichQuestion = (q: any) => {
       const qb = store.question_banks.find((b) => String(b.id) === String(q.bank_id));
       const subj = qb ? store.subjects.find((s) => Number(s.id) === Number(qb.subject_id)) : null;
@@ -1040,7 +1045,7 @@ export async function executeMockQuery(sqlText: string, params: any[] = []): Pro
   }
 
   // Active exams & exams list
-  if (lower.includes("from exams e") && (lower.includes("active") || lower.includes("e.status = 'published'"))) {
+  if (lower.includes("from exams e") && lower.includes("e.status = 'published'") && lower.includes("e.end_time > now()")) {
     return store.exams
       .filter((e) => e.status === "published")
       .map((e) => {
@@ -1063,7 +1068,7 @@ export async function executeMockQuery(sqlText: string, params: any[] = []): Pro
         };
       });
   }
-  if (lower.includes("from exams e") && !lower.includes("count(")) {
+  if (lower.includes("from exams e") && !/^select\s+count\(/i.test(sql) && !lower.includes("with student_class as")) {
     return store.exams.map((e) => {
       const teacher = store.users.find((u) => String(u.id) === String(e.created_by));
       const qb = store.question_banks.find((b) => String(b.id) === String(e.bank_id));

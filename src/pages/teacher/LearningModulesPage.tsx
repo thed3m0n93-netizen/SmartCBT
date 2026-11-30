@@ -18,7 +18,16 @@ import {
 } from "../../lib/api";
 import { isEmptyModuleContent } from "../../lib/sanitize";
 import { isMarkdownFile } from "../../lib/markdown";
-import { C, S } from "../../styles/tokens";
+import { C, S, alpha } from "../../styles/tokens";
+import { ResultCount, TablePagination } from "../../components/DataTable";
+import { useDataTable } from "../../hooks/useDataTable";
+import {
+  CollectionCoverFlowStage,
+  CollectionDockStage,
+  ViewModeSwitcher,
+  useViewMode,
+} from "../../components/CollectionViews";
+import { subjectAccent } from "../../components/BankCard";
 
 const emptyForm: LearningModulePayload = {
   title: "",
@@ -51,6 +60,7 @@ export default function LearningModulesPage() {
   /** null = popup closed; otherwise the module being edited (or a blank form). */
   const [editorOpen, setEditorOpen] = useState(false);
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [viewMode, setViewMode] = useViewMode("smartcbt:view:teacher-modules", "grid");
 
   /** Toggle one class in the multi-select distribution list. */
   const toggleClass = (classId: number) => {
@@ -113,6 +123,21 @@ export default function LearningModulesPage() {
       return b.created_at.localeCompare(a.created_at);
     });
   }, [modules, moduleClassFilter, modulePublishFilter, moduleSearch, moduleSort, moduleSubjectFilter]);
+
+  const table = useDataTable(filteredModules, {
+    pageSize: 12,
+    pageSizeOptions: [12, 24, 48, 96],
+  });
+
+  const formatClassLabel = (module: LearningModuleRow) => {
+    const assigned = module.assigned_classes ?? [];
+    if (assigned.length > 0) {
+      return assigned.map((c) => `${c.grade_level ?? ""} ${c.class_name ?? ""}`.trim()).join(", ");
+    }
+    return module.class_name
+      ? `${module.grade_level ?? ""} ${module.class_name}`.trim()
+      : "Semua kelas";
+  };
 
   useEffect(() => { load(); }, []);
 
@@ -435,37 +460,84 @@ export default function LearningModulesPage() {
             {t("Add Module")}
           </button>
         </div>
-        <div className="cbt-card flex flex-wrap items-center gap-3 rounded-2xl p-3.5" style={{ background: C.base.surface, border: `1px solid ${C.base.border}`, boxShadow: S.card }}>
-          <input
-            type="search"
-            value={moduleSearch}
-            onChange={(event) => setModuleSearch(event.target.value)}
-            placeholder="Cari judul, ringkasan, mapel, atau kelas..."
-            aria-label="Cari modul"
-            className="min-w-[200px] flex-1 rounded-xl px-3.5 py-2 text-base sm:text-sm outline-none"
-            style={{ background: C.base.surfaceMuted, border: `1px solid ${C.base.border}`, color: C.base.text, boxShadow: S.inset }}
-          />
-          <select value={moduleClassFilter} onChange={(event) => setModuleClassFilter(event.target.value)} aria-label="Filter kelas" className="min-w-[140px] flex-1 sm:flex-none rounded-xl px-3 py-2 text-base sm:text-sm outline-none" style={{ background: C.base.surfaceAlt, border: `1px solid ${C.base.border}`, color: C.base.text, boxShadow: S.inset }}>
-            <option value="all">Semua kelas</option>
-            {classes.map((item) => <option key={item.id} value={item.id}>{item.grade_level} {item.class_name}</option>)}
-          </select>
-          <select value={moduleSubjectFilter} onChange={(event) => setModuleSubjectFilter(event.target.value)} aria-label="Filter mata pelajaran" className="min-w-[150px] flex-1 sm:flex-none rounded-xl px-3 py-2 text-base sm:text-sm outline-none" style={{ background: C.base.surfaceAlt, border: `1px solid ${C.base.border}`, color: C.base.text, boxShadow: S.inset }}>
-            <option value="all">Semua mapel</option>
-            {subjects.map((item) => <option key={item.id} value={item.id}>{item.subject_name}</option>)}
-          </select>
-          <select value={modulePublishFilter} onChange={(event) => setModulePublishFilter(event.target.value)} aria-label="Filter status modul" className="min-w-[130px] flex-1 sm:flex-none rounded-xl px-3 py-2 text-base sm:text-sm outline-none" style={{ background: C.base.surfaceAlt, border: `1px solid ${C.base.border}`, color: C.base.text, boxShadow: S.inset }}>
-            <option value="all">Semua status</option>
-            <option value="published">Diterbitkan</option>
-            <option value="draft">Draft</option>
-          </select>
-          <select value={moduleSort} onChange={(event) => setModuleSort(event.target.value)} aria-label="Urutkan modul" className="min-w-[150px] flex-1 sm:flex-none rounded-xl px-3 py-2 text-base sm:text-sm outline-none" style={{ background: C.base.surfaceAlt, border: `1px solid ${C.base.border}`, color: C.base.text, boxShadow: S.inset }}>
-            <option value="newest">Terbaru</option>
-            <option value="oldest">Terlama</option>
-            <option value="title">Judul A-Z</option>
-            <option value="completed">Siswa selesai terbanyak</option>
-          </select>
-          <span className="w-full text-xs sm:w-auto tabular-nums" style={{ color: C.base.textMuted }}>{filteredModules.length} modul</span>
+        <div className="cbt-card rounded-2xl p-3.5 space-y-2.5" style={{ background: C.base.surface, border: `1px solid ${C.base.border}`, boxShadow: S.card }}>
+          <div className="flex flex-wrap items-center justify-between gap-2.5">
+            <input
+              type="search"
+              value={moduleSearch}
+              onChange={(event) => {
+                setModuleSearch(event.target.value);
+                table.reset();
+              }}
+              placeholder="Cari judul, ringkasan, mapel, atau kelas..."
+              aria-label="Cari modul"
+              className="min-w-[200px] flex-1 rounded-xl px-3.5 py-2 text-base sm:text-sm outline-none"
+              style={{ background: C.base.surfaceMuted, border: `1px solid ${C.base.border}`, color: C.base.text, boxShadow: S.inset }}
+            />
+            <div className="flex items-center gap-2.5 flex-wrap">
+              <ResultCount count={filteredModules.length} label={`${filteredModules.length} modul`} />
+              <ViewModeSwitcher value={viewMode} onChange={setViewMode} />
+            </div>
+          </div>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <select
+              value={moduleClassFilter}
+              onChange={(event) => {
+                setModuleClassFilter(event.target.value);
+                table.reset();
+              }}
+              aria-label="Filter kelas"
+              className="min-w-[140px] flex-1 sm:flex-none rounded-xl px-3 py-2 text-base sm:text-sm outline-none"
+              style={{ background: C.base.surfaceAlt, border: `1px solid ${C.base.border}`, color: C.base.text, boxShadow: S.inset }}
+            >
+              <option value="all">Semua kelas</option>
+              {classes.map((item) => <option key={item.id} value={item.id}>{item.grade_level} {item.class_name}</option>)}
+            </select>
+            <select
+              value={moduleSubjectFilter}
+              onChange={(event) => {
+                setModuleSubjectFilter(event.target.value);
+                table.reset();
+              }}
+              aria-label="Filter mata pelajaran"
+              className="min-w-[150px] flex-1 sm:flex-none rounded-xl px-3 py-2 text-base sm:text-sm outline-none"
+              style={{ background: C.base.surfaceAlt, border: `1px solid ${C.base.border}`, color: C.base.text, boxShadow: S.inset }}
+            >
+              <option value="all">Semua mapel</option>
+              {subjects.map((item) => <option key={item.id} value={item.id}>{item.subject_name}</option>)}
+            </select>
+            <select
+              value={modulePublishFilter}
+              onChange={(event) => {
+                setModulePublishFilter(event.target.value);
+                table.reset();
+              }}
+              aria-label="Filter status modul"
+              className="min-w-[130px] flex-1 sm:flex-none rounded-xl px-3 py-2 text-base sm:text-sm outline-none"
+              style={{ background: C.base.surfaceAlt, border: `1px solid ${C.base.border}`, color: C.base.text, boxShadow: S.inset }}
+            >
+              <option value="all">Semua status</option>
+              <option value="published">Diterbitkan</option>
+              <option value="draft">Draft</option>
+            </select>
+            <select
+              value={moduleSort}
+              onChange={(event) => {
+                setModuleSort(event.target.value);
+                table.reset();
+              }}
+              aria-label="Urutkan modul"
+              className="min-w-[150px] flex-1 sm:flex-none rounded-xl px-3 py-2 text-base sm:text-sm outline-none"
+              style={{ background: C.base.surfaceAlt, border: `1px solid ${C.base.border}`, color: C.base.text, boxShadow: S.inset }}
+            >
+              <option value="newest">Terbaru</option>
+              <option value="oldest">Terlama</option>
+              <option value="title">Judul A-Z</option>
+              <option value="completed">Siswa selesai terbanyak</option>
+            </select>
+          </div>
         </div>
+
         {loading ? (
           <div className="text-sm py-8 text-center" style={{ color: C.base.textMuted }}>Memuat...</div>
         ) : modules.length === 0 ? (
@@ -476,59 +548,300 @@ export default function LearningModulesPage() {
           <div className="cbt-card rounded-2xl p-6 text-sm" style={{ background: C.base.surface, border: `1px solid ${C.base.border}`, color: C.base.textMuted }}>
             Tidak ada modul yang cocok dengan filter.
           </div>
-        ) : filteredModules.map((module) => {
-          const assigned = module.assigned_classes ?? [];
-          const classLabel = assigned.length > 0
-            ? assigned.map((c) => `${c.grade_level ?? ""} ${c.class_name ?? ""}`.trim()).join(", ")
-            : module.class_name
-              ? `${module.grade_level ?? ""} ${module.class_name}`.trim()
-              : "Semua kelas";
-          return (
-          <article
-            key={module.id}
-            className="cbt-card cbt-card-hover rounded-2xl p-4 sm:p-5 flex flex-col md:flex-row md:items-center gap-4"
-            style={{ background: C.base.surface, border: `1px solid ${C.base.border}`, boxShadow: S.card }}
-          >
-            <div className="flex-1 min-w-0">
-              <div className="flex flex-wrap items-center gap-2">
-                {module.subject_name && (
-                  <span className="text-xs font-semibold" style={{ color: C.brand.dark }}>
-                    {module.subject_name}
-                  </span>
-                )}
-                {module.subject_name && <span style={{ color: C.base.textFaint }}>·</span>}
-                <span className="text-xs tabular-nums" style={{ color: C.base.textMuted }}>
-                  {module.completed_count ?? 0} siswa selesai
-                </span>
+        ) : (
+          <>
+            {viewMode === "grid" && (
+              <div className="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
+                {table.rows.map((module) => {
+                  const classLabel = formatClassLabel(module);
+                  const accent = subjectAccent(module.subject_name ?? module.title);
+                  const isPublished = module.published !== false;
+                  return (
+                    <article
+                      key={module.id}
+                      className="cbt-card cbt-card-hover rounded-2xl p-5 flex flex-col gap-3.5"
+                      style={{ background: C.base.surface, border: `1px solid ${C.base.border}`, boxShadow: S.card }}
+                    >
+                      <div className="flex items-start gap-3">
+                        <div
+                          className="w-10 h-10 rounded-xl flex items-center justify-center text-base font-bold shrink-0"
+                          style={{
+                            background: alpha(accent, 12),
+                            color: accent,
+                            border: `1px solid ${alpha(accent, 22)}`,
+                          }}
+                        >
+                          {module.title.charAt(0).toUpperCase()}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs font-medium truncate" style={{ color: C.base.textMuted }}>
+                            <span style={{ color: accent, fontWeight: 600 }}>
+                              {module.subject_name || t("Umum")}
+                            </span>
+                            {" · "}
+                            <span style={{ color: isPublished ? C.ok.dark : C.warn.dark }}>
+                              {isPublished ? t("Diterbitkan") : t("Draft")}
+                            </span>
+                            {" · "}
+                            <span className="tabular-nums">{module.completed_count ?? 0} {t("selesai")}</span>
+                          </div>
+                          <h3 className="font-semibold text-base mt-0.5 line-clamp-2" style={{ color: C.base.text }}>
+                            {module.title}
+                          </h3>
+                        </div>
+                      </div>
+
+                      <p className="text-sm line-clamp-2 leading-relaxed" style={{ color: C.base.textMuted }}>
+                        {module.description || t("Tanpa ringkasan")}
+                      </p>
+
+                      <div className="text-xs truncate" style={{ color: C.base.textFaint }}>
+                        {classLabel}
+                        {module.estimated_minutes ? ` · ${module.estimated_minutes} mnt` : ""}
+                        {module.attachment_name ? ` · ${module.attachment_name}` : ""}
+                      </div>
+
+                      <div
+                        className="flex items-center gap-2 pt-3 mt-auto"
+                        style={{ borderTop: `1px solid ${C.base.borderLight}` }}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => openEdit(module)}
+                          className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs sm:text-sm font-medium cbt-row-hover min-h-[38px] whitespace-nowrap"
+                          style={{ borderColor: C.base.border, color: C.base.textBody, background: C.base.surface, boxShadow: S.control }}
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                          {t("Edit")}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDelete(module)}
+                          className="inline-flex items-center justify-center gap-1.5 rounded-xl border px-3.5 py-2 text-xs sm:text-sm font-medium cbt-row-hover min-h-[38px] whitespace-nowrap"
+                          style={{ borderColor: C.danger.border, color: C.danger.text, background: C.danger.bgLight }}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          {t("Hapus")}
+                        </button>
+                      </div>
+                    </article>
+                  );
+                })}
               </div>
-              <h3 className="font-semibold text-base mt-0.5" style={{ color: C.base.text }}>{module.title}</h3>
-              <p className="text-sm mt-1" style={{ color: C.base.textMuted }}>{module.description || "Tanpa ringkasan"}</p>
-              <div className="text-xs mt-2" style={{ color: C.base.textFaint }}>
-                {classLabel}
-                {module.attachment_name ? ` · Lampiran: ${module.attachment_name}` : ""}
-              </div>
+            )}
+
+            {viewMode === "dock" && (
+              <CollectionDockStage
+                items={table.rows}
+                getKey={(m) => m.id}
+                dockTitle={t("Dock Modul Belajar")}
+                getTileLabel={(m) => m.title}
+                renderStage={(module) => {
+                  const classLabel = formatClassLabel(module);
+                  const accent = subjectAccent(module.subject_name ?? module.title);
+                  const isPublished = module.published !== false;
+                  return (
+                    <article
+                      className="cbt-card rounded-2xl p-5 sm:p-6 flex flex-col gap-4"
+                      style={{ background: C.base.surface, border: `1px solid ${C.base.border}`, boxShadow: S.card }}
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-4">
+                        <div className="flex items-start gap-3.5 min-w-0 flex-1">
+                          <div
+                            className="w-12 h-12 rounded-2xl flex items-center justify-center text-xl font-bold shrink-0"
+                            style={{
+                              background: alpha(accent, 14),
+                              color: accent,
+                              border: `1px solid ${alpha(accent, 26)}`,
+                            }}
+                          >
+                            {module.title.charAt(0).toUpperCase()}
+                          </div>
+                          <div className="min-w-0">
+                            <div className="text-xs font-medium flex flex-wrap items-center gap-x-2 gap-y-1" style={{ color: C.base.textMuted }}>
+                              <span style={{ color: accent, fontWeight: 600 }}>
+                                {module.subject_name || t("Umum")}
+                              </span>
+                              <span>·</span>
+                              <span style={{ color: isPublished ? C.ok.dark : C.warn.dark, fontWeight: 600 }}>
+                                {isPublished ? t("Diterbitkan") : t("Draft")}
+                              </span>
+                              <span>·</span>
+                              <span className="tabular-nums">{module.completed_count ?? 0} siswa selesai</span>
+                              {module.estimated_minutes ? (
+                                <>
+                                  <span>·</span>
+                                  <span className="tabular-nums">{module.estimated_minutes} menit baca</span>
+                                </>
+                              ) : null}
+                            </div>
+                            <h3 className="text-lg sm:text-xl font-bold mt-1" style={{ color: C.base.text, fontFamily: "var(--font-serif)" }}>
+                              {module.title}
+                            </h3>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center gap-2 shrink-0">
+                          <button
+                            type="button"
+                            onClick={() => openEdit(module)}
+                            className="inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-sm font-medium cbt-row-hover min-h-[40px] whitespace-nowrap"
+                            style={{ borderColor: C.base.border, color: C.base.textBody, background: C.base.surface, boxShadow: S.control }}
+                          >
+                            <Pencil className="w-3.5 h-3.5" />
+                            {t("Edit")}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDelete(module)}
+                            className="inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-sm font-medium cbt-row-hover min-h-[40px] whitespace-nowrap"
+                            style={{ borderColor: C.danger.border, color: C.danger.text, background: C.danger.bgLight }}
+                          >
+                            <Trash2 className="w-3.5 h-3.5" />
+                            {t("Hapus")}
+                          </button>
+                        </div>
+                      </div>
+
+                      <p className="text-sm leading-relaxed" style={{ color: C.base.textBody }}>
+                        {module.description || t("Tanpa ringkasan materi.")}
+                      </p>
+
+                      <div
+                        className="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs pt-3"
+                        style={{ color: C.base.textMuted, borderTop: `1px solid ${C.base.borderLight}` }}
+                      >
+                        <span><strong style={{ color: C.base.textBody }}>{t("Kelas tujuan")}:</strong> {classLabel}</span>
+                        {module.attachment_name && (
+                          <span><strong style={{ color: C.base.textBody }}>{t("Lampiran")}:</strong> {module.attachment_name}</span>
+                        )}
+                      </div>
+                    </article>
+                  );
+                }}
+                renderDockTile={(module) => {
+                  const accent = subjectAccent(module.subject_name ?? module.title);
+                  return (
+                    <div className="flex flex-col gap-1.5">
+                      <div className="flex items-center gap-2">
+                        <span
+                          className="w-7 h-7 rounded-lg flex items-center justify-center text-xs font-bold shrink-0"
+                          style={{ background: alpha(accent, 14), color: accent }}
+                        >
+                          {module.title.charAt(0).toUpperCase()}
+                        </span>
+                        <span className="text-[11px] font-medium truncate" style={{ color: accent }}>
+                          {module.subject_name || t("Umum")}
+                        </span>
+                      </div>
+                      <div className="text-xs font-semibold line-clamp-1" style={{ color: C.base.text }}>
+                        {module.title}
+                      </div>
+                      <div className="text-[11px] tabular-nums truncate" style={{ color: C.base.textFaint }}>
+                        {module.completed_count ?? 0} selesai · {module.estimated_minutes ?? 10} mnt
+                      </div>
+                    </div>
+                  );
+                }}
+              />
+            )}
+
+            {viewMode === "coverflow" && (
+              <CollectionCoverFlowStage
+                items={table.rows}
+                getKey={(m) => m.id}
+                getTitle={(m) => m.title}
+                getSubtitle={(m) =>
+                  `${m.subject_name || t("Umum")} · ${formatClassLabel(m)} · ${m.completed_count ?? 0} siswa selesai`
+                }
+                renderCard={(module, { isCenter }) => {
+                  const accent = subjectAccent(module.subject_name ?? module.title);
+                  const classLabel = formatClassLabel(module);
+                  const isPublished = module.published !== false;
+                  return (
+                    <article
+                      className="rounded-2xl p-5 flex flex-col gap-3.5"
+                      style={{
+                        background: C.base.surface,
+                        border: `1px solid ${isCenter ? accent : C.base.border}`,
+                        boxShadow: isCenter ? S.elevated : S.card,
+                        minHeight: 288,
+                      }}
+                    >
+                      <div className="flex items-start gap-3">
+                        <div
+                          className="w-12 h-12 rounded-2xl flex items-center justify-center text-lg font-bold shrink-0"
+                          style={{
+                            background: `linear-gradient(135deg, ${alpha(accent, 22)} 0%, ${alpha(accent, 8)} 100%)`,
+                            color: accent,
+                            border: `1px solid ${alpha(accent, 28)}`,
+                          }}
+                        >
+                          {module.title.charAt(0).toUpperCase()}
+                        </div>
+                        <div className="min-w-0 flex-1">
+                          <div className="text-xs font-medium truncate" style={{ color: C.base.textMuted }}>
+                            <span style={{ color: accent, fontWeight: 600 }}>{module.subject_name || t("Umum")}</span>
+                            {" · "}
+                            <span style={{ color: isPublished ? C.ok.dark : C.warn.dark }}>
+                              {isPublished ? t("Diterbitkan") : t("Draft")}
+                            </span>
+                          </div>
+                          <h3 className="font-bold text-base mt-0.5 line-clamp-2" style={{ color: C.base.text, fontFamily: "var(--font-serif)" }}>
+                            {module.title}
+                          </h3>
+                        </div>
+                      </div>
+
+                      <p className="text-sm line-clamp-3 leading-relaxed" style={{ color: C.base.textMuted }}>
+                        {module.description || t("Tanpa ringkasan")}
+                      </p>
+
+                      <div className="text-xs space-y-1 mt-auto" style={{ color: C.base.textFaint }}>
+                        <div className="truncate">{classLabel}</div>
+                        <div className="tabular-nums">
+                          {module.completed_count ?? 0} siswa selesai · {module.estimated_minutes ?? 10} menit baca
+                          {module.attachment_name ? ` · ${module.attachment_name}` : ""}
+                        </div>
+                      </div>
+
+                      <div
+                        className="flex items-center gap-2 pt-3"
+                        style={{ borderTop: `1px solid ${C.base.borderLight}` }}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => openEdit(module)}
+                          className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold cbt-row-hover min-h-[38px] whitespace-nowrap"
+                          style={{ borderColor: C.base.border, color: C.base.textBody, background: C.base.surface }}
+                        >
+                          <Pencil className="w-3.5 h-3.5" />
+                          {t("Edit")}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDelete(module)}
+                          className="inline-flex items-center justify-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-semibold cbt-row-hover min-h-[38px] whitespace-nowrap"
+                          style={{ borderColor: C.danger.border, color: C.danger.text, background: C.danger.bgLight }}
+                        >
+                          <Trash2 className="w-3.5 h-3.5" />
+                          {t("Hapus")}
+                        </button>
+                      </div>
+                    </article>
+                  );
+                }}
+              />
+            )}
+
+            <div
+              className="cbt-card rounded-2xl overflow-hidden"
+              style={{ background: C.base.surface, border: `1px solid ${C.base.border}`, boxShadow: S.card }}
+            >
+              <TablePagination {...table.paginationProps} style={{ borderTop: "none" }} />
             </div>
-            <div className="flex gap-2 shrink-0">
-              <button
-                onClick={() => openEdit(module)}
-                className="inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-sm font-medium cbt-row-hover min-h-[42px]"
-                style={{ borderColor: C.base.border, color: C.base.textBody, background: C.base.surface, boxShadow: S.control }}
-              >
-                <Pencil className="w-3.5 h-3.5" />
-                {t("Edit")}
-              </button>
-              <button
-                onClick={() => handleDelete(module)}
-                className="inline-flex items-center gap-1.5 rounded-xl border px-3.5 py-2 text-sm font-medium cbt-row-hover min-h-[42px]"
-                style={{ borderColor: C.danger.border, color: C.danger.text, background: C.danger.bgLight }}
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                Hapus
-              </button>
-            </div>
-          </article>
-          );
-        })}
+          </>
+        )}
       </section>
     </div>
   );

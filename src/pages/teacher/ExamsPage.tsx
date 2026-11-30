@@ -34,8 +34,15 @@ import { useAuth } from "../../app/AuthContext";
 import { useI18n } from "../../i18n";
 import { ResultCount, SearchInput, TablePagination } from "../../components/DataTable";
 import { matchesSearch, useDataTable, type Accessors } from "../../hooks/useDataTable";
-import { C, S } from "../../styles/tokens";
+import { C, S, alpha } from "../../styles/tokens";
 import { Btn, Modal, Notice } from "../../components/ui";
+import {
+  CollectionCoverFlowStage,
+  CollectionDockStage,
+  ViewModeSwitcher,
+  useViewMode,
+} from "../../components/CollectionViews";
+import { subjectAccent } from "../../components/BankCard";
 
 type ExamStatus = "draft" | "scheduled" | "active" | "completed";
 
@@ -122,6 +129,7 @@ export default function ExamsPage() {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<ExamStatus | "all">("all");
   const [search, setSearch] = useState("");
+  const [viewMode, setViewMode] = useViewMode("smartcbt:view:teacher-exams", "grid");
   const [showCreate, setShowCreate] = useState(false);
   const [createStep, setCreateStep] = useState(1);
 
@@ -530,235 +538,313 @@ export default function ExamsPage() {
             placeholder={t("Cari ujian…")}
             width={220}
           />
+          <ViewModeSwitcher value={viewMode} onChange={setViewMode} />
         </div>
       </div>
 
-      {/* Exam cards */}
-      <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-4">
-        {loading && (
-          <div className="col-span-full py-16 text-center text-sm" style={{ color: C.base.textFaint }}>
-            {t("Loading exams from database…")}
-          </div>
-        )}
-        {!loading && loadError && (
-          <div className="col-span-full py-16 text-center text-sm" style={{ color: C.danger.text }}>
-            {t("Failed to load exams")}: {loadError}
-          </div>
-        )}
-        {!loading && !loadError && table.total === 0 && (
-          <div className="col-span-full py-16 text-center text-sm" style={{ color: C.base.textFaint }}>
-            {search ? t("Tidak ada ujian yang cocok dengan pencarian.") : t("No exams match your filters.")}
-          </div>
-        )}
-        {table.rows.map((exam) => (
-          <div
-            key={exam.id}
-            className="cbt-card cbt-card-hover rounded-2xl p-5 flex flex-col gap-4 transition-all"
-            style={{ background: C.base.surface, border: `1px solid ${C.base.border}`, boxShadow: S.card }}
-          >
-            {/* Card header */}
-            <div className="flex items-start justify-between">
-              <div className="flex-1 min-w-0">
-                <div className="flex flex-wrap items-center gap-2 mb-1.5 text-xs">
-                  <span
-                    className="px-2.5 py-0.5 rounded-full font-semibold"
-                    style={{ background: statusConfig[exam.status].bg, color: statusConfig[exam.status].text }}
-                  >
-                    {t(statusConfig[exam.status].label)}
-                  </span>
-                  {exam.sebRequired && (
-                    <span className="inline-flex items-center gap-1 font-medium" style={{ color: C.brand.dark }}>
-                      <Lock className="w-3 h-3" />
-                      SEB
-                    </span>
-                  )}
-                  {exam.randomize && (
-                    <span className="inline-flex items-center gap-1 font-medium" style={{ color: C.purple.dark }}>
-                      <Shuffle className="w-3 h-3" />
-                      {t("Random")}
-                    </span>
-                  )}
-                  {!exam.resultsPublished && (
+      {/* Exam collection states & views */}
+      {loading && (
+        <div className="py-16 text-center text-sm" style={{ color: C.base.textFaint }}>
+          {t("Loading exams from database…")}
+        </div>
+      )}
+      {!loading && loadError && (
+        <div className="py-16 text-center text-sm" style={{ color: C.danger.text }}>
+          {t("Failed to load exams")}: {loadError}
+        </div>
+      )}
+      {!loading && !loadError && table.total === 0 && (
+        <div
+          className="cbt-card rounded-2xl py-16 text-center text-sm"
+          style={{ background: C.base.surface, border: `1px solid ${C.base.border}`, color: C.base.textFaint }}
+        >
+          {search ? t("Tidak ada ujian yang cocok dengan pencarian.") : t("No exams match your filters.")}
+        </div>
+      )}
+
+      {!loading && !loadError && table.rows.length > 0 && (() => {
+        const renderExamCard = (exam: Exam, compactMode = false) => {
+          const accent = subjectAccent(exam.subject);
+          return (
+            <div
+              key={exam.id}
+              className={`cbt-card ${compactMode ? "" : "cbt-card-hover"} rounded-2xl p-5 flex flex-col gap-3.5 transition-all`}
+              style={{ background: C.base.surface, border: `1px solid ${C.base.border}`, boxShadow: S.card }}
+            >
+              {/* Card header with unboxed scannable metadata */}
+              <div className="flex items-start justify-between gap-3">
+                <div className="flex-1 min-w-0">
+                  <div className="flex flex-wrap items-center gap-x-2 gap-y-1 mb-1 text-xs font-medium">
                     <span
-                      className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full font-semibold"
-                      style={{ background: C.warn.bg, color: C.warn.dark }}
+                      className="px-2 py-0.5 rounded-md font-semibold"
+                      style={{ background: statusConfig[exam.status].bg, color: statusConfig[exam.status].text }}
                     >
-                      <EyeOff className="w-3 h-3" />
-                      {t("Nilai Ditahan")}
+                      {t(statusConfig[exam.status].label)}
                     </span>
-                  )}
-                </div>
-                <h3 className="font-semibold text-base" style={{ color: C.base.text }}>
-                  {exam.title}
-                </h3>
-                <div className="text-sm mt-0.5" style={{ color: C.base.textMuted }}>
-                  {exam.subject} · {exam.class}
-                </div>
-              </div>
-            </div>
-
-            {/* Meta info */}
-            <div className="grid grid-cols-2 gap-2.5">
-              <div className="rounded-xl px-3 py-2.5" style={{ background: C.base.surfaceMuted, border: `1px solid ${C.base.borderLight}` }}>
-                <div className="text-xs mb-0.5" style={{ color: C.base.textFaint }}>{t("Duration")}</div>
-                <div className="text-sm font-semibold tabular-nums" style={{ color: C.base.text }}>{exam.duration} {t("min")}</div>
-              </div>
-              <div className="rounded-xl px-3 py-2.5" style={{ background: C.base.surfaceMuted, border: `1px solid ${C.base.borderLight}` }}>
-                <div className="text-xs mb-0.5" style={{ color: C.base.textFaint }}>{t("Questions")}</div>
-                <div className="text-sm font-semibold tabular-nums" style={{ color: C.base.text }}>{exam.questionCount}</div>
-              </div>
-              <div className="rounded-xl px-3 py-2.5" style={{ background: C.base.surfaceMuted, border: `1px solid ${C.base.borderLight}` }}>
-                <div className="text-xs mb-0.5" style={{ color: C.base.textFaint }}>{t("Start Time")}</div>
-                <div className="text-xs font-semibold tabular-nums" style={{ color: C.base.text, fontFamily: "var(--font-mono)" }}>{exam.startTime}</div>
-              </div>
-              <div className="rounded-xl px-3 py-2.5" style={{ background: C.base.surfaceMuted, border: `1px solid ${C.base.borderLight}` }}>
-                <div className="text-xs mb-0.5" style={{ color: C.base.textFaint }}>{t("End Time")}</div>
-                <div className="text-xs font-semibold tabular-nums" style={{ color: C.base.text, fontFamily: "var(--font-mono)" }}>{exam.endTime}</div>
-              </div>
-            </div>
-
-            {/* Progress */}
-            {exam.status !== "draft" && exam.totalStudents > 0 && (
-              <div>
-                <div className="flex justify-between text-xs mb-1.5 tabular-nums" style={{ color: C.base.textMuted }}>
-                  <span>{t("Student Progress")}</span>
-                  <span>{t("{a}/{b} completed", { a: exam.completedStudents, b: exam.totalStudents })}</span>
-                </div>
-                <div className="h-2 rounded-full overflow-hidden" style={{ background: C.base.surfaceSoft }}>
-                  <div
-                    className="h-full rounded-full transition-all"
-                    style={{
-                      width: `${(exam.completedStudents / exam.totalStudents) * 100}%`,
-                      background: exam.status === "completed" ? C.ok.main : C.brand.main,
-                    }}
-                  />
-                </div>
-              </div>
-            )}
-
-            {/* Token */}
-            {exam.token && (
-              <div
-                className="rounded-xl px-3.5 py-2.5 flex items-center justify-between"
-                style={{ background: C.brand.bg, border: `1px solid ${C.brand.border}` }}
-              >
-                <div>
-                  <div className="text-xs mb-0.5" style={{ color: C.brand.dark }}>{t("Entry Token")}</div>
-                  <div
-                    className="text-base font-bold tracking-[0.2em]"
-                    style={{ color: C.brand.dark, fontFamily: "var(--font-mono)" }}
-                  >
-                    {exam.token}
+                    {exam.sebRequired && (
+                      <span className="inline-flex items-center gap-1" style={{ color: C.brand.dark }}>
+                        <Lock className="w-3 h-3" />
+                        SEB
+                      </span>
+                    )}
+                    {exam.randomize && (
+                      <span className="inline-flex items-center gap-1" style={{ color: C.purple.dark }}>
+                        <Shuffle className="w-3 h-3" />
+                        {t("Random")}
+                      </span>
+                    )}
+                    {!exam.resultsPublished && (
+                      <span className="inline-flex items-center gap-1 font-semibold" style={{ color: C.warn.dark }}>
+                        <EyeOff className="w-3 h-3" />
+                        {t("Nilai Ditahan")}
+                      </span>
+                    )}
+                  </div>
+                  <h3 className="font-semibold text-base line-clamp-2" style={{ color: C.base.text }}>
+                    {exam.title}
+                  </h3>
+                  <div className="text-xs sm:text-sm mt-0.5 truncate" style={{ color: C.base.textMuted }}>
+                    <span style={{ color: accent, fontWeight: 600 }}>{exam.subject}</span>
+                    {" · "}
+                    <span>{exam.class}</span>
                   </div>
                 </div>
+              </div>
+
+              {/* Meta info */}
+              <div className="grid grid-cols-2 gap-2">
+                <div className="rounded-xl px-3 py-2" style={{ background: C.base.surfaceMuted, border: `1px solid ${C.base.borderLight}` }}>
+                  <div className="text-[11px] mb-0.5" style={{ color: C.base.textFaint }}>{t("Duration")}</div>
+                  <div className="text-sm font-semibold tabular-nums" style={{ color: C.base.text }}>{exam.duration} {t("min")}</div>
+                </div>
+                <div className="rounded-xl px-3 py-2" style={{ background: C.base.surfaceMuted, border: `1px solid ${C.base.borderLight}` }}>
+                  <div className="text-[11px] mb-0.5" style={{ color: C.base.textFaint }}>{t("Questions")}</div>
+                  <div className="text-sm font-semibold tabular-nums" style={{ color: C.base.text }}>{exam.questionCount}</div>
+                </div>
+                <div className="rounded-xl px-3 py-2" style={{ background: C.base.surfaceMuted, border: `1px solid ${C.base.borderLight}` }}>
+                  <div className="text-[11px] mb-0.5" style={{ color: C.base.textFaint }}>{t("Start Time")}</div>
+                  <div className="text-xs font-semibold tabular-nums truncate" style={{ color: C.base.text, fontFamily: "var(--font-mono)" }}>{exam.startTime}</div>
+                </div>
+                <div className="rounded-xl px-3 py-2" style={{ background: C.base.surfaceMuted, border: `1px solid ${C.base.borderLight}` }}>
+                  <div className="text-[11px] mb-0.5" style={{ color: C.base.textFaint }}>{t("End Time")}</div>
+                  <div className="text-xs font-semibold tabular-nums truncate" style={{ color: C.base.text, fontFamily: "var(--font-mono)" }}>{exam.endTime}</div>
+                </div>
+              </div>
+
+              {/* Progress */}
+              {exam.status !== "draft" && exam.totalStudents > 0 && (
+                <div>
+                  <div className="flex justify-between text-xs mb-1.5 tabular-nums" style={{ color: C.base.textMuted }}>
+                    <span>{t("Student Progress")}</span>
+                    <span>{t("{a}/{b} completed", { a: exam.completedStudents, b: exam.totalStudents })}</span>
+                  </div>
+                  <div className="h-2 rounded-full overflow-hidden" style={{ background: C.base.surfaceSoft }}>
+                    <div
+                      className="h-full rounded-full transition-all"
+                      style={{
+                        width: `${(exam.completedStudents / exam.totalStudents) * 100}%`,
+                        background: exam.status === "completed" ? C.ok.main : C.brand.main,
+                      }}
+                    />
+                  </div>
+                </div>
+              )}
+
+              {/* Token */}
+              {exam.token && (
+                <div
+                  className="rounded-xl px-3.5 py-2 flex items-center justify-between gap-2"
+                  style={{ background: C.brand.bg, border: `1px solid ${C.brand.border}` }}
+                >
+                  <div>
+                    <div className="text-[11px]" style={{ color: C.brand.dark }}>{t("Entry Token")}</div>
+                    <div
+                      className="text-base font-bold tracking-[0.2em]"
+                      style={{ color: C.brand.dark, fontFamily: "var(--font-mono)" }}
+                    >
+                      {exam.token}
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => handleRegenerateToken(exam)}
+                    disabled={busyExamId === exam.id}
+                    className="inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1.5 rounded-lg cbt-row-hover disabled:opacity-50 min-h-[34px] whitespace-nowrap"
+                    style={{ color: C.brand.dark }}
+                  >
+                    <RefreshCw className={`w-3 h-3 ${busyExamId === exam.id ? "animate-spin" : ""}`} />
+                    {t("Regenerate")}
+                  </button>
+                </div>
+              )}
+
+              {/* Actions */}
+              <div className="flex gap-2 mt-auto">
+                {exam.status === "draft" && (
+                  <>
+                    <button type="button" onClick={() => openEditWizard(exam)} className="flex-1 py-2 rounded-xl text-xs font-medium border transition-all cbt-row-hover min-h-[38px] whitespace-nowrap" style={{ borderColor: C.base.border, color: C.base.textBody, background: C.base.surface }}>
+                      {t("Edit")}
+                    </button>
+                    <button type="button" onClick={() => handlePublish(exam)} disabled={busyExamId === exam.id} className="flex-1 py-2 rounded-xl text-xs font-semibold transition-all hover:opacity-90 disabled:opacity-50 min-h-[38px] whitespace-nowrap" style={{ background: C.brand.main, color: "#FFFFFF", boxShadow: S.btnPrimary }}>
+                      {t("Publish")}
+                    </button>
+                  </>
+                )}
+                {exam.status === "scheduled" && (
+                  <>
+                    <button type="button" onClick={() => openEditWizard(exam)} className="flex-1 py-2 rounded-xl text-xs font-medium border transition-all cbt-row-hover min-h-[38px] whitespace-nowrap" style={{ borderColor: C.base.border, color: C.base.textBody, background: C.base.surface }}>
+                      {t("Edit Schedule")}
+                    </button>
+                    <button type="button" onClick={() => handlePublish(exam)} disabled={busyExamId === exam.id} className="flex-1 py-2 rounded-xl text-xs font-semibold transition-all hover:opacity-90 disabled:opacity-50 min-h-[38px] whitespace-nowrap" style={{ background: C.ok.main, color: "#FFFFFF", boxShadow: S.btnSuccess }}>
+                      {t("Publish Now")}
+                    </button>
+                  </>
+                )}
+                {exam.status === "active" && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => navigate(`/teacher/monitoring?examId=${exam.id}`)}
+                      className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 rounded-xl text-xs font-semibold transition-all hover:opacity-90 min-h-[38px] whitespace-nowrap"
+                      style={{ background: C.brand.main, color: "#FFFFFF", boxShadow: S.btnPrimary }}
+                    >
+                      <Radio className="w-3.5 h-3.5" />
+                      {t("Monitor")}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleForceEnd(exam)}
+                      disabled={busyExamId === exam.id}
+                      className="flex-1 py-2 rounded-xl text-xs font-medium border transition-all cbt-row-hover disabled:opacity-50 min-h-[38px] whitespace-nowrap"
+                      style={{ borderColor: C.danger.border, color: C.danger.text, background: C.danger.bgLight }}
+                    >
+                      {t("Force End")}
+                    </button>
+                  </>
+                )}
+                {exam.status === "completed" && (
+                  <>
+                    <button
+                      type="button"
+                      onClick={() => navigate(`/teacher/grading?examId=${exam.id}`)}
+                      className="flex-1 py-2 rounded-xl text-xs font-medium border transition-all cbt-row-hover min-h-[38px] whitespace-nowrap"
+                      style={{ borderColor: C.base.border, color: C.base.textBody, background: C.base.surface }}
+                    >
+                      {t("View Results")}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => handleExportExam(exam)}
+                      disabled={busyExamId === exam.id}
+                      className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 rounded-xl text-xs font-semibold transition-all hover:opacity-90 disabled:opacity-50 min-h-[38px] whitespace-nowrap"
+                      style={{ background: C.ok.main, color: "#FFFFFF", boxShadow: S.btnSuccess }}
+                    >
+                      <Download className="w-3.5 h-3.5" />
+                      {t("Export")}
+                    </button>
+                  </>
+                )}
+              </div>
+
+              <div className="flex flex-wrap gap-2">
+                {exam.status === "completed" && (
+                  <button
+                    type="button"
+                    onClick={() => handleToggleResultsPublished(exam)}
+                    disabled={busyExamId === exam.id}
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl text-xs font-medium border transition-all cbt-row-hover disabled:opacity-50 min-h-[36px] whitespace-nowrap"
+                    style={{
+                      borderColor: exam.resultsPublished ? C.warn.border : C.ok.border,
+                      color: exam.resultsPublished ? C.warn.dark : C.ok.dark,
+                      background: exam.resultsPublished ? C.warn.bgLight : C.ok.bgLight,
+                    }}
+                  >
+                    {exam.resultsPublished ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
+                    {exam.resultsPublished ? t("Tahan Nilai") : t("Rilis Nilai")}
+                  </button>
+                )}
                 <button
                   type="button"
-                  onClick={() => handleRegenerateToken(exam)}
-                  disabled={busyExamId === exam.id}
-                  className="inline-flex items-center gap-1 text-xs font-medium px-2.5 py-1.5 rounded-lg cbt-row-hover disabled:opacity-50 min-h-[34px]"
-                  style={{ color: C.brand.dark }}
+                  onClick={() => handleDelete(exam)}
+                  className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl text-xs font-medium border transition-all cbt-row-hover min-h-[36px] whitespace-nowrap"
+                  style={{ borderColor: C.danger.border, color: C.danger.text, background: C.base.surface }}
                 >
-                  <RefreshCw className={`w-3 h-3 ${busyExamId === exam.id ? "animate-spin" : ""}`} />
-                  {t("Regenerate")}
+                  <Trash2 className="w-3.5 h-3.5" />
+                  {t("Delete")}
                 </button>
               </div>
-            )}
-
-            {/* Actions */}
-            <div className="flex gap-2 mt-auto">
-              {exam.status === "draft" && (
-                <>
-                  <button type="button" onClick={() => openEditWizard(exam)} className="flex-1 py-2.5 rounded-xl text-xs font-medium border transition-all cbt-row-hover min-h-[40px]" style={{ borderColor: C.base.border, color: C.base.textBody, background: C.base.surface }}>
-                    {t("Edit")}
-                  </button>
-                  <button type="button" onClick={() => handlePublish(exam)} disabled={busyExamId === exam.id} className="flex-1 py-2.5 rounded-xl text-xs font-semibold transition-all hover:opacity-90 disabled:opacity-50 min-h-[40px]" style={{ background: C.brand.main, color: "#FFFFFF", boxShadow: S.btnPrimary }}>
-                    {t("Publish")}
-                  </button>
-                </>
-              )}
-              {exam.status === "scheduled" && (
-                <>
-                  <button type="button" onClick={() => openEditWizard(exam)} className="flex-1 py-2.5 rounded-xl text-xs font-medium border transition-all cbt-row-hover min-h-[40px]" style={{ borderColor: C.base.border, color: C.base.textBody, background: C.base.surface }}>
-                    {t("Edit Schedule")}
-                  </button>
-                  <button type="button" onClick={() => handlePublish(exam)} disabled={busyExamId === exam.id} className="flex-1 py-2.5 rounded-xl text-xs font-semibold transition-all hover:opacity-90 disabled:opacity-50 min-h-[40px]" style={{ background: C.ok.main, color: "#FFFFFF", boxShadow: S.btnSuccess }}>
-                    {t("Publish Now")}
-                  </button>
-                </>
-              )}
-              {exam.status === "active" && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => navigate(`/teacher/monitoring?examId=${exam.id}`)}
-                    className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-xs font-semibold transition-all hover:opacity-90 min-h-[40px]"
-                    style={{ background: C.brand.main, color: "#FFFFFF", boxShadow: S.btnPrimary }}
-                  >
-                    <Radio className="w-3.5 h-3.5" />
-                    {t("Monitor")}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleForceEnd(exam)}
-                    disabled={busyExamId === exam.id}
-                    className="flex-1 py-2.5 rounded-xl text-xs font-medium border transition-all cbt-row-hover disabled:opacity-50 min-h-[40px]"
-                    style={{ borderColor: C.danger.border, color: C.danger.text, background: C.danger.bgLight }}
-                  >
-                    {t("Force End")}
-                  </button>
-                </>
-              )}
-              {exam.status === "completed" && (
-                <>
-                  <button
-                    type="button"
-                    onClick={() => navigate(`/teacher/grading?examId=${exam.id}`)}
-                    className="flex-1 py-2.5 rounded-xl text-xs font-medium border transition-all cbt-row-hover min-h-[40px]"
-                    style={{ borderColor: C.base.border, color: C.base.textBody, background: C.base.surface }}
-                  >
-                    {t("View Results")}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => handleExportExam(exam)}
-                    disabled={busyExamId === exam.id}
-                    className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl text-xs font-semibold transition-all hover:opacity-90 disabled:opacity-50 min-h-[40px]"
-                    style={{ background: C.ok.main, color: "#FFFFFF", boxShadow: S.btnSuccess }}
-                  >
-                    <Download className="w-3.5 h-3.5" />
-                    {t("Export")}
-                  </button>
-                </>
-              )}
             </div>
-            {exam.status === "completed" && (
-              <button
-                type="button"
-                onClick={() => handleToggleResultsPublished(exam)}
-                disabled={busyExamId === exam.id}
-                className="w-full inline-flex items-center justify-center gap-1.5 py-2 rounded-xl text-xs font-medium border transition-all cbt-row-hover disabled:opacity-50 min-h-[38px]"
-                style={{
-                  borderColor: exam.resultsPublished ? C.warn.border : C.ok.border,
-                  color: exam.resultsPublished ? C.warn.dark : C.ok.dark,
-                  background: exam.resultsPublished ? C.warn.bgLight : C.ok.bgLight,
-                }}
-              >
-                {exam.resultsPublished ? <EyeOff className="w-3.5 h-3.5" /> : <Eye className="w-3.5 h-3.5" />}
-                {exam.resultsPublished ? t("Tahan Nilai dari Siswa") : t("Rilis Nilai ke Siswa")}
-              </button>
-            )}
-            <button
-              type="button"
-              onClick={() => handleDelete(exam)}
-              className="w-full inline-flex items-center justify-center gap-1.5 py-2 rounded-xl text-xs font-medium border transition-all cbt-row-hover min-h-[38px]"
-              style={{ borderColor: C.danger.border, color: C.danger.text, background: C.base.surface }}
-            >
-              <Trash2 className="w-3.5 h-3.5" />
-              {t("Delete")}
-            </button>
+          );
+        };
+
+        if (viewMode === "dock") {
+          return (
+            <CollectionDockStage
+              items={table.rows}
+              getKey={(e) => e.id}
+              dockTitle={t("Dock Ujian")}
+              getTileLabel={(e) => e.title}
+              renderStage={(exam) => renderExamCard(exam, true)}
+              renderDockTile={(exam) => {
+                const accent = subjectAccent(exam.subject);
+                return (
+                  <div className="flex flex-col gap-1.5">
+                    <div className="flex items-center justify-between gap-1.5">
+                      <span
+                        className="text-[10px] px-1.5 py-0.5 rounded font-semibold"
+                        style={{ background: statusConfig[exam.status].bg, color: statusConfig[exam.status].text }}
+                      >
+                        {t(statusConfig[exam.status].label)}
+                      </span>
+                      <span className="text-[11px] font-semibold tabular-nums" style={{ color: accent }}>
+                        {exam.questionCount} soal
+                      </span>
+                    </div>
+                    <div className="text-xs font-semibold line-clamp-1" style={{ color: C.base.text }}>
+                      {exam.title}
+                    </div>
+                    <div className="text-[11px] truncate" style={{ color: C.base.textFaint }}>
+                      {exam.class} · {exam.duration} mnt
+                    </div>
+                  </div>
+                );
+              }}
+            />
+          );
+        }
+
+        if (viewMode === "coverflow") {
+          return (
+            <CollectionCoverFlowStage
+              items={table.rows}
+              getKey={(e) => e.id}
+              getTitle={(e) => e.title}
+              getSubtitle={(e) =>
+                `${e.subject} · ${e.class} · ${e.duration} ${t("min")} · ${e.questionCount} ${t("Questions")}`
+              }
+              cardWidth={420}
+              stageHeight={490}
+              renderCard={(exam, { isCenter }) => (
+                <div
+                  style={{
+                    boxShadow: isCenter ? S.elevated : S.card,
+                    borderRadius: 16,
+                    border: isCenter ? `1px solid ${alpha(C.brand.main, 45)}` : undefined,
+                  }}
+                >
+                  {renderExamCard(exam, true)}
+                </div>
+              )}
+            />
+          );
+        }
+
+        return (
+          <div className="grid grid-cols-1 lg:grid-cols-2 xl:grid-cols-3 gap-4">
+            {table.rows.map((exam) => renderExamCard(exam))}
           </div>
-        ))}
-      </div>
+        );
+      })()}
 
       {/* Pagination */}
       <div className="cbt-card rounded-2xl overflow-hidden" style={{ background: C.base.surface, border: `1px solid ${C.base.border}`, boxShadow: S.card }}>
