@@ -766,10 +766,11 @@ CREATE INDEX IF NOT EXISTS idx_news_author     ON news (author_id);`,
     wy         DOUBLE PRECISION NULL,
     dir        VARCHAR(1)   NOT NULL DEFAULT 'n',
     uniform    VARCHAR(8)   NOT NULL DEFAULT 'sma',
-    hair_style VARCHAR(12)  NOT NULL DEFAULT 'short',
-    hair_color VARCHAR(16)  NOT NULL DEFAULT '#1e293b',
-    skin_color VARCHAR(16)  NOT NULL DEFAULT '#f6d198',
-    updated_at TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+    hair_style     VARCHAR(12)  NOT NULL DEFAULT 'short',
+    hair_color     VARCHAR(16)  NOT NULL DEFAULT '#1e293b',
+    skin_color     VARCHAR(16)  NOT NULL DEFAULT '#f6d198',
+    cosmetics_json TEXT         NULL,
+    updated_at     TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
 
     CONSTRAINT pk_game_nusantara_state PRIMARY KEY (user_id),
     CONSTRAINT fk_gns_user FOREIGN KEY (user_id)
@@ -2622,6 +2623,7 @@ export const COLUMN_MIGRATIONS: ColumnMigration[] = [
   // before this column keep working and stay visible to their students.
   { label: "learning_modules.subject_id", table: "learning_modules", column: "subject_id", pg: "BIGINT NULL", mysql: "BIGINT NULL" },
   { label: "game_nusantara_state.hair_style", table: "game_nusantara_state", column: "hair_style", pg: "VARCHAR(12) NOT NULL DEFAULT 'short'", mysql: "VARCHAR(12) NOT NULL DEFAULT 'short'" },
+  { label: "game_nusantara_state.cosmetics_json", table: "game_nusantara_state", column: "cosmetics_json", pg: "TEXT NULL", mysql: "TEXT NULL" },
   // Administrasi Guru Phase 1 — peran fungsional (guru/waka/kepsek) & NIP pada users.
   { label: "users.academic_role", table: "users", column: "academic_role", pg: "VARCHAR(24) NOT NULL DEFAULT 'none'", mysql: "VARCHAR(24) NOT NULL DEFAULT 'none'" },
   { label: "users.nip", table: "users", column: "nip", pg: "VARCHAR(32) NULL", mysql: "VARCHAR(32) NULL" },

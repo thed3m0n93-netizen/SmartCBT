@@ -13,10 +13,6 @@ import { GameHud } from './GameHud';
 import { Gamepad, type VirtualDirection } from './Gamepad';
 import { canMoveTo, clampWorldCoord, getNearbyInteraction } from './interactions';
 import {
-  renderMinimap,
-  renderSchoolScene,
-  screenToWorld,
-  toIso,
   type ChatBubble,
   type EmoteEffect,
   type MoveTarget,
@@ -36,6 +32,8 @@ import {
   type SchoolPhase,
 } from './schoolMap';
 import { soundFX } from './sound';
+import { screenInputToWorldDelta, worldDeltaToDirection } from './three/isoMath';
+import { NusantaraViewport3D } from './three/NusantaraViewport3D';
 import {
   QUICK_EMOTES,
   type CharacterConfig,
@@ -76,16 +74,15 @@ export interface GameNusantaraProps {
 
 export default function GameNusantara({ onExitToLobby, onExitToDashboard }: GameNusantaraProps) {
   const schoolMap = useMemo(() => buildSchoolMap(), []);
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const minimapRef = useRef<HTMLCanvasElement | null>(null);
   const chatInputRef = useRef<HTMLInputElement | null>(null);
 
-  // Mutable simulation refs for smooth 60fps loop
+  // Mutable simulation refs for smooth 60fps 3D loop
   const playersRef = useRef<Record<string, RenderPlayer>>({});
   const selfIdRef = useRef<string | null>(null);
   const keysRef = useRef<Record<string, boolean>>({});
-  const cameraRef = useRef<{ x: number; y: number }>({ x: 0, y: 0 });
   const zoomRef = useRef<number>(1.05);
+  const quarterTurnsRef = useRef<number>(0);
   const jumpRef = useRef<{ active: boolean; vel: number; height: number }>({
     active: false,
     vel: 0,
@@ -93,6 +90,7 @@ export default function GameNusantara({ onExitToLobby, onExitToDashboard }: Game
   });
   const energyRef = useRef<number>(100);
   const lastEmitRef = useRef<number>(0);
+  const lastHudSyncRef = useRef<number>(0);
   const chatBubblesRef = useRef<Record<string, ChatBubble>>({});
   const emotesRef = useRef<Record<string, EmoteEffect>>({});
   const worldEffectsRef = useRef<WorldEffect[]>([]);
@@ -134,14 +132,19 @@ export default function GameNusantara({ onExitToLobby, onExitToDashboard }: Game
   const { toasts, triggerToast, dismissToast } = useGameToasts();
 
   useEffect(() => {
+    document.body.dataset.state = gameState === 'PLAYING' ? 'playing' : 'title';
+    return () => {
+      delete document.body.dataset.state;
+    };
+  }, [gameState]);
+
+  useEffect(() => {
     let cancelled = false;
-    apiFetch<{
-      role: PlayerRole;
-      hairStyle: CharacterConfig['hairStyle'];
-      hairColor: string;
-      skinColor: string;
-      hasSaved?: boolean;
-    }>('/api/game/nusantara/appearance')
+    apiFetch<
+      Partial<CharacterConfig> & {
+        hasSaved?: boolean;
+      }
+    >('/api/game/nusantara/appearance')
       .then((res) => {
         if (cancelled || !res?.hasSaved) return;
         const clean = sanitizeCharacterConfig(res);
@@ -236,6 +239,10 @@ export default function GameNusantara({ onExitToLobby, onExitToDashboard }: Game
 
   const virtualSprint = useCallback((active: boolean) => {
     keysRef.current['shift'] = active;
+  }, []);
+
+  const rotateCamera = useCallback(() => {
+    quarterTurnsRef.current = (quarterTurnsRef.current + 1) % 4;
   }, []);
 
   const performInteraction = useCallback(() => {
@@ -342,6 +349,7 @@ export default function GameNusantara({ onExitToLobby, onExitToDashboard }: Game
       }
 
       if (lower === 'e') performInteraction();
+      if (lower === 'q') rotateCamera();
 
       const foundEmote = QUICK_EMOTES.find((item) => item.key === e.key);
       if (foundEmote) sendEmote(foundEmote.emoji);
@@ -357,185 +365,118 @@ export default function GameNusantara({ onExitToLobby, onExitToDashboard }: Game
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [activeQuiz, studyOpen, customizerOpen, gameState, performInteraction, sendEmote]);
+  }, [activeQuiz, studyOpen, customizerOpen, gameState, performInteraction, rotateCamera, sendEmote]);
 
-  // Main 60fps Simulation & Render Loop
-  useEffect(() => {
-    let rafId = 0;
-    let lastTime = performance.now();
-    let lastHudSync = 0;
+  // Per-frame Simulation Step called by NusantaraViewport3D's loop
+  const handleSimulateStep = useCallback(
+    (dt: number, now: number) => {
+      const selfId = selfIdRef.current;
+      const me = selfId ? playersRef.current[selfId] : null;
 
-    const tick = (now: number) => {
-      const dt = Math.min(0.05, (now - lastTime) / 1000);
-      lastTime = now;
+      if (me && gameState === 'PLAYING') {
+        let screenDx = 0;
+        let screenDy = 0;
+        const k = keysRef.current;
+        if (k['w'] || k['arrowup']) screenDy -= 1;
+        if (k['s'] || k['arrowdown']) screenDy += 1;
+        if (k['a'] || k['arrowleft']) screenDx -= 1;
+        if (k['d'] || k['arrowright']) screenDx += 1;
 
-      const canvas = canvasRef.current;
-      if (canvas) {
-        const dpr = Math.min(window.devicePixelRatio || 1, 2);
-        const viewW = window.innerWidth;
-        const viewH = window.innerHeight;
-        if (canvas.width !== Math.floor(viewW * dpr) || canvas.height !== Math.floor(viewH * dpr)) {
-          canvas.width = Math.floor(viewW * dpr);
-          canvas.height = Math.floor(viewH * dpr);
+        let { wx: moveWx, wy: moveWy } = screenInputToWorldDelta(
+          screenDx,
+          screenDy,
+          quarterTurnsRef.current
+        );
+
+        if (moveWx === 0 && moveWy === 0 && moveTargetRef.current) {
+          const dx = moveTargetRef.current.wx - me.wx;
+          const dy = moveTargetRef.current.wy - me.wy;
+          if (Math.hypot(dx, dy) < 0.14) {
+            moveTargetRef.current = null;
+          } else {
+            moveWx = dx;
+            moveWy = dy;
+          }
         }
 
-        const selfId = selfIdRef.current;
-        const me = selfId ? playersRef.current[selfId] : null;
+        const isMoving = Math.abs(moveWx) > 1e-4 || Math.abs(moveWy) > 1e-4;
+        const wantsSprint = Boolean(k['shift']) && energyRef.current > 5 && isMoving;
 
-        if (me && gameState === 'PLAYING') {
-          let screenDx = 0;
-          let screenDy = 0;
-          const k = keysRef.current;
-          if (k['w'] || k['arrowup']) screenDy -= 1;
-          if (k['s'] || k['arrowdown']) screenDy += 1;
-          if (k['a'] || k['arrowleft']) screenDx -= 1;
-          if (k['d'] || k['arrowright']) screenDx += 1;
+        energyRef.current = wantsSprint
+          ? Math.max(0, energyRef.current - 22 * dt)
+          : Math.min(100, energyRef.current + (me.sitting ? 18 : 7) * dt);
 
-          let moveWx = screenDx + screenDy;
-          let moveWy = screenDy - screenDx;
+        if (isMoving) {
+          me.sitting = false;
+          const len = Math.hypot(moveWx, moveWy);
+          const speed = wantsSprint ? 6.2 : 3.7;
+          const vx = (moveWx / len) * speed * dt;
+          const vy = (moveWy / len) * speed * dt;
 
-          if (moveWx === 0 && moveWy === 0 && moveTargetRef.current) {
-            const dx = moveTargetRef.current.wx - me.wx;
-            const dy = moveTargetRef.current.wy - me.wy;
-            if (Math.hypot(dx, dy) < 0.14) {
-              moveTargetRef.current = null;
-            } else {
-              moveWx = dx;
-              moveWy = dy;
-              screenDx = dx - dy;
-              screenDy = dx + dy;
-            }
-          }
+          const movedX = canMoveTo(schoolMap, me.wx + vx, me.wy);
+          if (movedX) me.wx += vx;
+          const movedY = canMoveTo(schoolMap, me.wx, me.wy + vy);
+          if (movedY) me.wy += vy;
 
-          const isMoving = moveWx !== 0 || moveWy !== 0;
-          const wantsSprint = Boolean(k['shift']) && energyRef.current > 5 && isMoving;
+          if (!movedX && !movedY && moveTargetRef.current) moveTargetRef.current = null;
 
-          energyRef.current = wantsSprint
-            ? Math.max(0, energyRef.current - 22 * dt)
-            : Math.min(100, energyRef.current + (me.sitting ? 18 : 7) * dt);
-
-          if (isMoving) {
-            me.sitting = false;
-            const len = Math.hypot(moveWx, moveWy);
-            const speed = wantsSprint ? 6.2 : 3.7;
-            const vx = (moveWx / len) * speed * dt;
-            const vy = (moveWy / len) * speed * dt;
-
-            const movedX = canMoveTo(schoolMap, me.wx + vx, me.wy);
-            if (movedX) me.wx += vx;
-            const movedY = canMoveTo(schoolMap, me.wx, me.wy + vy);
-            if (movedY) me.wy += vy;
-
-            if (!movedX && !movedY && moveTargetRef.current) moveTargetRef.current = null;
-
-            me.dir =
-              Math.abs(screenDx) > Math.abs(screenDy)
-                ? screenDx > 0
-                  ? 'e'
-                  : 'w'
-                : screenDy > 0
-                ? 's'
-                : 'n';
-          }
-
-          if (jumpRef.current.active) {
-            jumpRef.current.height += jumpRef.current.vel * 4.5 * dt;
-            jumpRef.current.vel -= 22 * dt;
-            if (jumpRef.current.height <= 0) {
-              jumpRef.current.height = 0;
-              jumpRef.current.active = false;
-              jumpRef.current.vel = 0;
-            }
-          }
-
-          me.moving = isMoving;
-          me.sprinting = wantsSprint;
-          me.jumpOffset = jumpRef.current.height;
-          me.renderWx = me.wx;
-          me.renderWy = me.wy;
-
-          if (now - lastEmitRef.current > 45) {
-            emitMove({
-              wx: me.wx,
-              wy: me.wy,
-              dir: me.dir,
-              moving: me.moving,
-              sprinting: me.sprinting,
-              sitting: me.sitting,
-              jumpOffset: me.jumpOffset,
-            });
-            lastEmitRef.current = now;
-          }
-
-          const meIso = toIso(me.renderWx, me.renderWy);
-          cameraRef.current.x += (meIso.x - viewW / 2 - cameraRef.current.x) * Math.min(1, 10 * dt);
-          cameraRef.current.y += (meIso.y - viewH / 2 - cameraRef.current.y) * Math.min(1, 10 * dt);
-
-          if (now - lastHudSync > 120) {
-            lastHudSync = now;
-            setHudStats((prev) => ({ ...prev, energy: Math.round(energyRef.current) }));
-            setZoneName(getZoneName(me.wx, me.wy));
-            setNearbyAction(getNearbyInteraction(schoolMap, me));
-          }
-        } else {
-          const centerIso = toIso(
-            15.5 + Math.sin(now / 5000) * 3,
-            19.5 + Math.cos(now / 6000) * 2.5
-          );
-          cameraRef.current.x = centerIso.x - viewW / 2;
-          cameraRef.current.y = centerIso.y - viewH / 2;
+          me.dir = worldDeltaToDirection(moveWx, moveWy, me.dir);
         }
 
-        Object.values(playersRef.current).forEach((pl) => {
-          if (pl.id !== selfId) {
-            pl.renderWx += (pl.wx - pl.renderWx) * Math.min(1, 12 * dt);
-            pl.renderWy += (pl.wy - pl.renderWy) * Math.min(1, 12 * dt);
+        if (jumpRef.current.active) {
+          jumpRef.current.height += jumpRef.current.vel * 4.5 * dt;
+          jumpRef.current.vel -= 22 * dt;
+          if (jumpRef.current.height <= 0) {
+            jumpRef.current.height = 0;
+            jumpRef.current.active = false;
+            jumpRef.current.vel = 0;
           }
-          pl.walkPhase = pl.moving
-            ? (pl.walkPhase || 0) + (pl.sprinting ? 16 : 10) * dt
-            : 0;
-        });
+        }
 
-        worldEffectsRef.current = worldEffectsRef.current.filter((ef) => {
-          ef.progress += 1.5 * dt;
-          return ef.progress < 1;
-        });
+        me.moving = isMoving;
+        me.sprinting = wantsSprint;
+        me.jumpOffset = jumpRef.current.height;
+        me.renderWx = me.wx;
+        me.renderWy = me.wy;
 
-        const ctx = canvas.getContext('2d');
-        if (ctx) {
-          ctx.save();
-          ctx.scale(dpr, dpr);
-          renderSchoolScene({
-            ctx,
-            width: viewW,
-            height: viewH,
-            map: schoolMap,
-            players: playersRef.current,
-            selfId,
-            camX: cameraRef.current.x,
-            camY: cameraRef.current.y,
-            zoom: zoomRef.current,
-            chatBubbles: chatBubblesRef.current,
-            emotes: emotesRef.current,
-            worldEffects: worldEffectsRef.current,
-            moveTarget: moveTargetRef.current,
-            ambientTint: phaseRef.current.ambientTint,
+        if (now - lastEmitRef.current > 45) {
+          emitMove({
+            wx: me.wx,
+            wy: me.wy,
+            dir: me.dir,
+            moving: me.moving,
+            sprinting: me.sprinting,
+            sitting: me.sitting,
+            jumpOffset: me.jumpOffset,
           });
-          ctx.restore();
+          lastEmitRef.current = now;
         }
 
-        const miniCtx = minimapRef.current?.getContext('2d');
-        if (miniCtx) {
-          renderMinimap(miniCtx, schoolMap, playersRef.current, selfId);
+        if (now - lastHudSyncRef.current > 120) {
+          lastHudSyncRef.current = now;
+          setHudStats((prev) => ({ ...prev, energy: Math.round(energyRef.current) }));
+          setZoneName(getZoneName(me.wx, me.wy));
+          setNearbyAction(getNearbyInteraction(schoolMap, me));
         }
       }
 
-      rafId = requestAnimationFrame(tick);
-    };
+      Object.values(playersRef.current).forEach((pl) => {
+        if (pl.id !== selfId) {
+          pl.renderWx += (pl.wx - pl.renderWx) * Math.min(1, 12 * dt);
+          pl.renderWy += (pl.wy - pl.renderWy) * Math.min(1, 12 * dt);
+        }
+        pl.walkPhase = pl.moving
+          ? (pl.walkPhase || 0) + (pl.sprinting ? 16 : 10) * dt
+          : 0;
+      });
 
-    rafId = requestAnimationFrame(tick);
-    return () => cancelAnimationFrame(rafId);
-  }, [emitMove, gameState, schoolMap]);
+      worldEffectsRef.current = worldEffectsRef.current.filter((ef) => {
+        ef.progress += 1.5 * dt;
+        return ef.progress < 1;
+      });
+    },
+    [emitMove, gameState, schoolMap]
+  );
 
   const handleJoin = (config: CharacterConfig) => {
     const clean = sanitizeCharacterConfig(config);
@@ -554,6 +495,12 @@ export default function GameNusantara({ onExitToLobby, onExitToDashboard }: Game
           hairStyle: me.hairStyle,
           hairColor: me.hairColor,
           skinColor: me.skinColor,
+          eyeStyle: me.eyeStyle,
+          glasses: me.glasses,
+          headAccessory: me.headAccessory,
+          bagStyle: me.bagStyle,
+          shoeStyle: me.shoeStyle,
+          accentColor: me.accentColor,
         })
       : activeCharacter;
     setDraftCharacter(current);
@@ -565,10 +512,7 @@ export default function GameNusantara({ onExitToLobby, onExitToDashboard }: Game
     const clean = sanitizeCharacterConfig(draftCharacter);
     const selfId = selfIdRef.current;
     if (selfId && playersRef.current[selfId]) {
-      playersRef.current[selfId].role = clean.role;
-      playersRef.current[selfId].hairStyle = clean.hairStyle;
-      playersRef.current[selfId].hairColor = clean.hairColor;
-      playersRef.current[selfId].skinColor = clean.skinColor;
+      Object.assign(playersRef.current[selfId], clean);
     }
     setPlayerRole(clean.role);
     setActiveCharacter(clean);
@@ -577,43 +521,32 @@ export default function GameNusantara({ onExitToLobby, onExitToDashboard }: Game
     updateAppearance(clean);
     setCustomizerOpen(false);
     soundFX.playInteract(true);
-    triggerToast('Karakter berhasil diperbarui!', 'ok');
+    triggerToast('Karakter 3D berhasil diperbarui!', 'ok');
   };
 
-  const handleCanvasClick = (e: React.MouseEvent<HTMLCanvasElement>) => {
-    if (gameState !== 'PLAYING' || activeQuiz || studyOpen || customizerOpen) return;
-    const world = screenToWorld(
-      e.clientX,
-      e.clientY,
-      cameraRef.current.x,
-      cameraRef.current.y,
-      zoomRef.current,
-      window.innerWidth,
-      window.innerHeight
-    );
-    const clampedX = clampWorldCoord(world.wx);
-    const clampedY = clampWorldCoord(world.wy);
-    if (canMoveTo(schoolMap, clampedX, clampedY)) {
-      moveTargetRef.current = {
-        wx: clampedX,
-        wy: clampedY,
-        createdAt: performance.now(),
-      };
-    }
-  };
+  const handleGroundClick = useCallback(
+    (wx: number, wy: number) => {
+      if (gameState !== 'PLAYING' || activeQuiz || studyOpen || customizerOpen) return;
+      const clampedX = clampWorldCoord(wx);
+      const clampedY = clampWorldCoord(wy);
+      if (canMoveTo(schoolMap, clampedX, clampedY)) {
+        moveTargetRef.current = {
+          wx: clampedX,
+          wy: clampedY,
+          createdAt: performance.now(),
+        };
+      }
+    },
+    [activeQuiz, customizerOpen, gameState, schoolMap, studyOpen]
+  );
 
-  const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
-    const delta = e.deltaY > 0 ? -0.08 : 0.08;
-    zoomRef.current = Math.max(0.72, Math.min(1.5, zoomRef.current + delta));
-  };
+  const adjustZoom = useCallback((delta: number) => {
+    zoomRef.current = Math.max(0.65, Math.min(1.65, zoomRef.current + delta));
+  }, []);
 
   const toggleMute = () => {
     soundFX.muted = !soundFX.muted;
     setMuted(soundFX.muted);
-  };
-
-  const adjustZoom = (delta: number) => {
-    zoomRef.current = Math.max(0.72, Math.min(1.5, zoomRef.current + delta));
   };
 
   return (
@@ -621,11 +554,22 @@ export default function GameNusantara({ onExitToLobby, onExitToDashboard }: Game
       className="relative w-screen h-screen overflow-hidden bg-slate-950 touch-none select-none"
       style={{ height: '100dvh' } as React.CSSProperties}
     >
-      <canvas
-        ref={canvasRef}
-        onClick={handleCanvasClick}
-        onWheel={handleWheel}
-        className="block w-full h-full cursor-crosshair"
+      <NusantaraViewport3D
+        schoolMap={schoolMap}
+        playersRef={playersRef}
+        selfIdRef={selfIdRef}
+        chatBubblesRef={chatBubblesRef}
+        emotesRef={emotesRef}
+        worldEffectsRef={worldEffectsRef}
+        moveTargetRef={moveTargetRef}
+        phaseRef={phaseRef}
+        zoomRef={zoomRef}
+        quarterTurnsRef={quarterTurnsRef}
+        minimapRef={minimapRef}
+        gameState={gameState}
+        onGroundClick={handleGroundClick}
+        onWheelZoom={adjustZoom}
+        onSimulateStep={handleSimulateStep}
       />
 
       {gameState === 'TITLE_MENU' && (
@@ -643,7 +587,7 @@ export default function GameNusantara({ onExitToLobby, onExitToDashboard }: Game
                 <button
                   type="button"
                   onClick={onExitToLobby}
-                  className="pointer-events-auto inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-xl border border-slate-700/80 bg-slate-900/85 text-slate-200 hover:text-white hover:bg-slate-800 backdrop-blur transition-colors min-h-[38px]"
+                  className="pointer-events-auto inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-xl border border-slate-700/80 bg-slate-900/94 text-slate-200 hover:text-white hover:bg-slate-800 transition-colors min-h-[38px]"
                 >
                   <ArrowLeft className="w-3.5 h-3.5" />
                   <span>Lobby</span>
@@ -655,7 +599,7 @@ export default function GameNusantara({ onExitToLobby, onExitToDashboard }: Game
                 <button
                   type="button"
                   onClick={onExitToDashboard}
-                  className="pointer-events-auto inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-xl border border-slate-700/80 bg-slate-900/85 text-slate-200 hover:text-white hover:bg-slate-800 backdrop-blur transition-colors min-h-[38px]"
+                  className="pointer-events-auto inline-flex items-center gap-1.5 px-3 py-2 text-xs font-semibold rounded-xl border border-slate-700/80 bg-slate-900/94 text-slate-200 hover:text-white hover:bg-slate-800 transition-colors min-h-[38px]"
                 >
                   <LayoutDashboard className="w-3.5 h-3.5" />
                   <span>Mode Biasa</span>
@@ -685,6 +629,7 @@ export default function GameNusantara({ onExitToLobby, onExitToDashboard }: Game
             nearbyAction={nearbyAction}
             minimapRef={minimapRef}
             onAdjustZoom={adjustZoom}
+            onRotateCamera={rotateCamera}
             onToggleMute={toggleMute}
             onToggleControls={() => setShowControls((v) => !v)}
             onCloseControls={() => setShowControls(false)}
@@ -717,19 +662,19 @@ export default function GameNusantara({ onExitToLobby, onExitToDashboard }: Game
       )}
 
       {customizerOpen && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 backdrop-blur-sm p-4 overflow-y-auto">
-          <div className="w-full max-w-lg bg-slate-900 border border-slate-700/80 rounded-xl shadow-2xl overflow-hidden my-auto">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/80 p-4 overflow-y-auto">
+          <div className="w-full max-w-2xl bg-slate-900 border border-slate-700/80 rounded-xl shadow-2xl overflow-hidden my-auto">
             <div className="p-5 sm:p-6">
-              <div className="flex items-start justify-between gap-4 pb-4 border-b border-slate-800">
+              <div className="flex flex-col sm:flex-row sm:items-start justify-between gap-4 pb-4 border-b border-slate-800">
                 <div>
                   <h2 className="text-lg sm:text-xl font-bold text-slate-50">
-                    Ubah Tampilan Karakter
+                    Personalisasi Karakter 3D
                   </h2>
                   <p className="text-xs text-slate-400 mt-0.5">
-                    Perubahan langsung terlihat di ruang kelas dan tersimpan ke akunmu.
+                    Atur gaya rambut, hijab, ekspresi, kacamata, tas, sepatu, dan aksesori secara langsung.
                   </p>
                 </div>
-                <div className="flex items-start gap-2">
+                <div className="flex items-start gap-2 self-center sm:self-start">
                   <CharacterPreview name={playerName} config={draftCharacter} />
                   <button
                     type="button"

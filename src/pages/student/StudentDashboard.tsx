@@ -1,21 +1,24 @@
-import { useEffect, useState, useRef } from "react";
+import { useEffect, useState, useRef, useMemo } from "react";
 import { useNavigate } from "react-router";
 import {
   AlertTriangle,
   ArrowRight,
   Award,
   BarChart3,
+  BookOpen,
   Camera,
   Check,
   CheckCircle2,
   ClipboardList,
   Clock,
   Copy,
+  FileText,
   FolderOpen,
   Gamepad2,
   Inbox,
   KeyRound,
   Pencil,
+  PlayCircle,
   ShieldCheck,
   Trash2,
   WifiOff,
@@ -38,6 +41,15 @@ import {
   storeFileView,
   type FileViewMode,
 } from "../../components/FileViews";
+import {
+  CollectionCoverFlowStage,
+  CollectionDockStage,
+  ViewModeSwitcher,
+  useViewMode,
+} from "../../components/CollectionViews";
+import { TablePagination } from "../../components/DataTable";
+import { useDataTable } from "../../hooks/useDataTable";
+import { subjectAccent } from "../../components/BankCard";
 import { useOnlineStatus } from "../../hooks/usePwa";
 import {
   fetchStudentDashboard,
@@ -49,10 +61,14 @@ import {
   fetchNews,
   fetchStorage,
   deleteUpload,
+  fetchLearningModules,
+  fetchAssignments,
   type SubjectRow,
   type StudentProfileData,
   type UploadRow,
   type NewsRow,
+  type LearningModuleRow,
+  type AssignmentRow,
 } from "../../lib/api";
 
 interface UpcomingExam {
@@ -182,6 +198,13 @@ export default function StudentDashboard() {
   const [profileMsg, setProfileMsg] = useState<{ type: "ok" | "err"; text: string } | null>(null);
   const fileInputRef = useRef<HTMLInputElement>(null);
 
+  // Learning modules & assignments on dashboard
+  const [modules, setModules] = useState<LearningModuleRow[]>([]);
+  const [assignments, setAssignments] = useState<AssignmentRow[]>([]);
+  const [learningTab, setLearningTab] = useState<"modules" | "assignments">("modules");
+  const [examViewMode, setExamViewMode] = useViewMode("smartcbt:view:student-dash-exams", "grid");
+  const [learningViewMode, setLearningViewMode] = useViewMode("smartcbt:view:student-dash-learning", "grid");
+
   // My files
   const [myFiles, setMyFiles] = useState<UploadRow[]>([]);
   const [filesLoading, setFilesLoading] = useState(true);
@@ -190,20 +213,33 @@ export default function StudentDashboard() {
   const [deleteConfirmFile, setDeleteConfirmFile] = useState<UploadRow | null>(null);
   const [deleteFileBusy, setDeleteFileBusy] = useState(false);
 
+  const filesTable = useDataTable(myFiles, {
+    pageSize: 8,
+    pageSizeOptions: [8, 16, 32],
+  });
+
   useEffect(() => {
     let cancelled = false;
     (async () => {
       try {
-        const [data, subjectRows] = await Promise.all([
+        const [data, subjectRows, modRows, asgRows] = await Promise.all([
           fetchStudentDashboard(studentId),
           fetchSubjects(),
+          fetchLearningModules().catch(() => [] as LearningModuleRow[]),
+          fetchAssignments().catch(() => [] as AssignmentRow[]),
         ]);
         if (cancelled) return;
         setSubjects(subjectRows);
+        setModules(modRows);
+        setAssignments(asgRows);
         setUpcoming((data.upcoming ?? []).map(mapUpcoming));
         setCompleted((data.completed ?? []).map(mapCompleted));
         if (data.profile?.full_name) setStudentName(data.profile.full_name);
-        if (data.profile?.class_name) setClassName(`${data.profile.grade_level ?? ""} ${data.profile.class_name}`.trim());
+        if (data.profile?.class_name) {
+          const gl = String(data.profile.grade_level ?? "").trim();
+          const cn = String(data.profile.class_name).trim();
+          setClassName(gl && !cn.toUpperCase().startsWith(gl.toUpperCase()) ? `${gl} ${cn}` : cn);
+        }
         try {
           const prof = await fetchStudentProfile(studentId);
           setProfile(prof);
@@ -284,6 +320,15 @@ export default function StudentDashboard() {
     ? Math.round(publishedCompleted.reduce((a, e) => a + e.score, 0) / publishedCompleted.length)
     : 0;
   const best = hasPublishedScore ? Math.max(...publishedCompleted.map((e) => e.score)) : 0;
+
+  const completedModulesCount = useMemo(
+    () => modules.filter((m) => !!m.completed || Math.round(Number(m.max_scroll_percent) || 0) >= 99).length,
+    [modules],
+  );
+  const pendingAssignmentsCount = useMemo(
+    () => assignments.filter((a) => !a.submission_status || a.submission_status === "returned").length,
+    [assignments],
+  );
 
   const handleStartExam = async (exam: UpcomingExam) => {
     if (!exam.tokenRequired) {
@@ -455,12 +500,67 @@ export default function StudentDashboard() {
         </div>
       </div>
 
-      {/* Game Mode — Nusantara High */}
-      <div
-        className="cbt-card rounded-2xl p-4 sm:p-5"
-        style={{ background: C.base.surface, border: `1px solid ${C.base.border}`, boxShadow: S.card }}
-      >
-        <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+      {/* Profile & Game Mode side-by-side */}
+      <div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+        {/* Profile card */}
+        <div
+          className="lg:col-span-7 cbt-card rounded-2xl p-4 sm:p-5 flex flex-col justify-center"
+          style={{ background: C.base.surface, border: `1px solid ${C.base.border}`, boxShadow: S.card }}
+        >
+          <div className="flex items-center gap-3 sm:gap-4">
+            <div className="relative shrink-0">
+              {profile?.avatar_url ? (
+                <img
+                  src={profile.avatar_url}
+                  alt={studentName}
+                  className="w-14 h-14 sm:w-16 sm:h-16 rounded-full object-cover"
+                  style={{ border: `2px solid ${C.base.border}` }}
+                />
+              ) : (
+                <div
+                  className="w-14 h-14 sm:w-16 sm:h-16 rounded-full flex items-center justify-center text-xl sm:text-2xl font-bold"
+                  style={{ background: C.brand.bg, color: C.brand.main, border: `2px solid ${C.base.border}` }}
+                >
+                  {studentName.charAt(0).toUpperCase()}
+                </div>
+              )}
+            </div>
+            <div className="flex-1 min-w-0">
+              <div className="font-bold text-sm sm:text-base truncate" style={{ color: C.base.text }}>{studentName}</div>
+              <div className="text-xs sm:text-sm truncate" style={{ color: C.base.textMuted }}>
+                {className}{profile?.student_number ? ` · ${profile.student_number}` : ""}
+              </div>
+              <div className="text-xs mt-0.5 truncate" style={{ color: C.base.textFaint }}>{user?.institution}</div>
+            </div>
+            <button
+              onClick={() => { setProfileEditing(true); setProfileName(profile?.full_name ?? studentName); setProfileMsg(null); }}
+              className="shrink-0 inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold transition-all hover:opacity-90 min-h-[40px] whitespace-nowrap"
+              style={{ background: C.brand.bg, color: C.brand.dark, border: `1px solid ${C.brand.borderSoft}` }}
+            >
+              <Pencil size={13} />
+              {t("Edit Profil")}
+            </button>
+          </div>
+          {profileMsg && !profileEditing && (
+            <div
+              className="mt-3 rounded-xl px-3 py-2 text-xs flex items-center gap-2"
+              style={{
+                background: profileMsg.type === "ok" ? C.ok.bg : C.danger.bg,
+                color: profileMsg.type === "ok" ? C.ok.dark : C.danger.text,
+                border: `1px solid ${profileMsg.type === "ok" ? C.ok.border : C.danger.border}`,
+              }}
+            >
+              {profileMsg.type === "ok" ? <Check size={14} /> : <AlertTriangle size={14} />}
+              <span>{profileMsg.text}</span>
+            </div>
+          )}
+        </div>
+
+        {/* Game Mode — Nusantara High */}
+        <div
+          className="lg:col-span-5 cbt-card rounded-2xl p-4 sm:p-5 flex flex-col justify-between gap-3"
+          style={{ background: C.base.surface, border: `1px solid ${C.base.border}`, boxShadow: S.card }}
+        >
           <div className="flex items-start gap-3">
             <div
               className="w-10 h-10 rounded-xl flex items-center justify-center shrink-0"
@@ -468,78 +568,24 @@ export default function StudentDashboard() {
             >
               <Gamepad2 size={20} />
             </div>
-            <div>
+            <div className="min-w-0">
               <h2 className="font-bold text-base" style={{ color: C.base.text, fontFamily: "var(--font-serif)" }}>
                 {t("Game Mode")}
               </h2>
-              <p className="text-xs mt-0.5 leading-relaxed" style={{ color: C.base.textMuted }}>
+              <p className="text-xs mt-0.5 leading-relaxed line-clamp-2" style={{ color: C.base.textMuted }}>
                 {t("Nusantara High — jelajahi sekolah isometrik bersama teman secara real-time: ngobrol, ikuti bel, dan jawab kuis untuk XP & uang saku.")}
               </p>
             </div>
           </div>
           <button
             onClick={() => navigate("/student/game-mode")}
-            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold transition-all hover:opacity-95 active:scale-[0.98] shrink-0 min-h-[44px] whitespace-nowrap"
+            className="w-full inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold transition-all hover:opacity-95 active:scale-[0.98] min-h-[42px] whitespace-nowrap"
             style={{ background: C.brand.main, color: "#FFFFFF", boxShadow: S.btnPrimary }}
           >
             {t("Switch to Game Mode")}
             <ArrowRight size={15} />
           </button>
         </div>
-      </div>
-
-      {/* Profile card */}
-      <div
-        className="cbt-card rounded-2xl p-4 sm:p-5"
-        style={{ background: C.base.surface, border: `1px solid ${C.base.border}`, boxShadow: S.card }}
-      >
-        <div className="flex items-center gap-3 sm:gap-4">
-          <div className="relative shrink-0">
-            {profile?.avatar_url ? (
-              <img
-                src={profile.avatar_url}
-                alt={studentName}
-                className="w-14 h-14 sm:w-16 sm:h-16 rounded-full object-cover"
-                style={{ border: `2px solid ${C.base.border}` }}
-              />
-            ) : (
-              <div
-                className="w-14 h-14 sm:w-16 sm:h-16 rounded-full flex items-center justify-center text-xl sm:text-2xl font-bold"
-                style={{ background: C.brand.bg, color: C.brand.main, border: `2px solid ${C.base.border}` }}
-              >
-                {studentName.charAt(0).toUpperCase()}
-              </div>
-            )}
-          </div>
-          <div className="flex-1 min-w-0">
-            <div className="font-bold text-sm sm:text-base truncate" style={{ color: C.base.text }}>{studentName}</div>
-            <div className="text-xs sm:text-sm truncate" style={{ color: C.base.textMuted }}>
-              {className}{profile?.student_number ? ` · ${profile.student_number}` : ""}
-            </div>
-            <div className="text-xs mt-0.5 truncate" style={{ color: C.base.textFaint }}>{user?.institution}</div>
-          </div>
-          <button
-            onClick={() => { setProfileEditing(true); setProfileName(profile?.full_name ?? studentName); setProfileMsg(null); }}
-            className="shrink-0 inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold transition-all hover:opacity-90 min-h-[40px] whitespace-nowrap"
-            style={{ background: C.brand.bg, color: C.brand.dark, border: `1px solid ${C.brand.borderSoft}` }}
-          >
-            <Pencil size={13} />
-            {t("Edit Profil")}
-          </button>
-        </div>
-        {profileMsg && !profileEditing && (
-          <div
-            className="mt-3 rounded-xl px-3 py-2 text-xs flex items-center gap-2"
-            style={{
-              background: profileMsg.type === "ok" ? C.ok.bg : C.danger.bg,
-              color: profileMsg.type === "ok" ? C.ok.dark : C.danger.text,
-              border: `1px solid ${profileMsg.type === "ok" ? C.ok.border : C.danger.border}`,
-            }}
-          >
-            {profileMsg.type === "ok" ? <Check size={14} /> : <AlertTriangle size={14} />}
-            <span>{profileMsg.text}</span>
-          </div>
-        )}
       </div>
 
       {/* Inline profile editing form */}
@@ -627,14 +673,16 @@ export default function StudentDashboard() {
       {/* Quick stats — 2 cols on phones, 4 on desktop */}
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3 sm:gap-4">
         {[
-          { label: t("Exams Completed"), value: completed.length.toString(), Icon: CheckCircle2, color: C.ok.main },
-          { label: t("Average Score"), value: hasPublishedScore ? `${avgScore}/100` : "—", Icon: BarChart3, color: C.brand.main },
-          { label: t("Best Grade"), value: hasPublishedScore ? gradeFromScore(best) : "—", Icon: Award, color: C.warn.main },
-          { label: t("Upcoming Exams"), value: upcoming.length.toString(), Icon: ClipboardList, color: C.purple.main },
+          { label: t("Exams Completed"), value: completed.length.toString(), Icon: CheckCircle2, color: C.ok.main, onClick: () => navigate("/student/summary") },
+          { label: t("Average Score"), value: hasPublishedScore ? `${avgScore}/100` : "—", sub: hasPublishedScore ? `${t("Best")}: ${gradeFromScore(best)}` : undefined, Icon: BarChart3, color: C.brand.main, onClick: () => navigate("/student/summary") },
+          { label: t("Modul Selesai"), value: modules.length > 0 ? `${completedModulesCount}/${modules.length}` : "0", Icon: BookOpen, color: C.purple.main, onClick: () => navigate("/student/modules") },
+          { label: t("Tugas Belum Selesai"), value: pendingAssignmentsCount.toString(), sub: assignments.length > 0 ? `${assignments.length} total` : undefined, Icon: ClipboardList, color: C.warn.main, onClick: () => navigate("/student/assignments") },
         ].map((s) => (
-          <div
+          <button
             key={s.label}
-            className="cbt-card rounded-2xl p-3.5 sm:p-4 flex items-center gap-3 min-w-0"
+            type="button"
+            onClick={s.onClick}
+            className="cbt-card cbt-card-hover text-left rounded-2xl p-3.5 sm:p-4 flex items-center gap-3 min-w-0 transition-all"
             style={{ background: C.base.surface, border: `1px solid ${C.base.border}`, boxShadow: S.card }}
           >
             <div
@@ -648,134 +696,283 @@ export default function StudentDashboard() {
                 {s.value}
               </div>
               <div className="text-[11px] sm:text-xs truncate" style={{ color: C.base.textMuted }}>{s.label}</div>
+              {s.sub && <div className="text-[10px] truncate" style={{ color: C.base.textFaint }}>{s.sub}</div>}
             </div>
-          </div>
+          </button>
         ))}
       </div>
 
       {/* School news slider */}
       {news.length > 0 && <NewsSlider items={news} />}
 
-      {/* My Files */}
+      {/* Learning Modules & Assignments Hub with Grid / Dock / Cover Flow */}
       <div
-        className="cbt-card rounded-2xl p-4 sm:p-5"
+        className="cbt-card rounded-2xl p-4 sm:p-5 space-y-4"
         style={{ background: C.base.surface, border: `1px solid ${C.base.border}`, boxShadow: S.card }}
       >
-        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
-          <div className="flex items-center gap-2.5">
-            <div className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0" style={{ background: C.brand.bg, color: C.brand.main }}>
-              <FolderOpen size={17} />
-            </div>
-            <div>
-              <h2 className="font-bold text-base" style={{ color: C.base.text, fontFamily: "var(--font-serif)" }}>
-                {t("File Saya")}
-              </h2>
-              <p className="text-xs mt-0.5" style={{ color: C.base.textMuted }}>
-                {t("Berkas yang pernah kamu unggah.")}
-              </p>
+        <div className="flex flex-wrap items-center justify-between gap-3">
+          <div className="flex items-center gap-2 flex-wrap">
+            <div
+              role="tablist"
+              aria-label={t("Modul Belajar dan Tugas Kelas")}
+              className="flex gap-1 rounded-xl p-1"
+              style={{ background: C.base.surfaceSoft }}
+            >
+              <button
+                type="button"
+                role="tab"
+                aria-selected={learningTab === "modules"}
+                onClick={() => setLearningTab("modules")}
+                className="px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition-all"
+                style={{
+                  background: learningTab === "modules" ? C.base.surface : "transparent",
+                  color: learningTab === "modules" ? C.base.text : C.base.textMuted,
+                  boxShadow: learningTab === "modules" ? S.control : "none",
+                }}
+              >
+                {t("Modul Belajar")} ({modules.length})
+              </button>
+              <button
+                type="button"
+                role="tab"
+                aria-selected={learningTab === "assignments"}
+                onClick={() => setLearningTab("assignments")}
+                className="px-3.5 py-1.5 rounded-lg text-xs sm:text-sm font-semibold transition-all"
+                style={{
+                  background: learningTab === "assignments" ? C.base.surface : "transparent",
+                  color: learningTab === "assignments" ? C.base.text : C.base.textMuted,
+                  boxShadow: learningTab === "assignments" ? S.control : "none",
+                }}
+              >
+                {t("Tugas Kelas")} ({assignments.length})
+              </button>
             </div>
           </div>
-          <FileViewSwitcher value={fileView} onChange={changeFileView} />
+
+          <div className="flex items-center gap-2.5 flex-wrap">
+            <ViewModeSwitcher value={learningViewMode} onChange={setLearningViewMode} compact />
+            <button
+              type="button"
+              onClick={() => navigate(learningTab === "modules" ? "/student/modules" : "/student/assignments")}
+              className="inline-flex items-center gap-1 text-xs font-semibold px-3 py-1.5 rounded-lg cbt-row-hover min-h-[34px]"
+              style={{ color: C.brand.main, background: C.brand.bg, border: `1px solid ${C.brand.borderSoft}` }}
+            >
+              {t("Lihat Semua")}
+              <ArrowRight size={13} />
+            </button>
+          </div>
         </div>
 
-        {filesMsg && (
-          <div
-            className="mb-3 rounded-xl px-3 py-2 text-xs flex items-center gap-2"
-            style={{
-              background: filesMsg.type === "ok" ? C.ok.bg : C.danger.bg,
-              color: filesMsg.type === "ok" ? C.ok.dark : C.danger.text,
-              border: `1px solid ${filesMsg.type === "ok" ? C.ok.border : C.danger.border}`,
-            }}
-          >
-            {filesMsg.type === "ok" ? <Check size={14} /> : <AlertTriangle size={14} />}
-            <span>{filesMsg.text}</span>
-          </div>
-        )}
-
-        {filesLoading ? (
-          <div className="py-10 text-center text-sm" style={{ color: C.base.textFaint }}>
-            {t("Memuat daftar file…")}
-          </div>
-        ) : myFiles.length === 0 ? (
-          <div className="py-10 text-center">
-            <div className="inline-flex w-11 h-11 rounded-xl items-center justify-center mb-3" style={{ background: C.base.surfaceSoft, color: C.base.textFaint }}>
-              <FolderOpen size={20} />
+        {learningTab === "modules" ? (
+          modules.length === 0 ? (
+            <div className="rounded-xl p-6 text-center text-sm" style={{ background: C.base.surfaceMuted, border: `1px dashed ${C.base.dashed}`, color: C.base.textMuted }}>
+              {t("Belum ada modul belajar untuk kelasmu.")}
             </div>
-            <p className="text-sm" style={{ color: C.base.textMuted }}>
-              {t("Belum ada file. Upload dokumen, gambar, atau materi melalui tombol di atas.")}
-            </p>
+          ) : (() => {
+            const renderDashModuleCard = (m: LearningModuleRow) => {
+              const pct = Math.max(0, Math.min(100, Math.round(Number(m.max_scroll_percent) || 0)));
+              const done = !!m.completed || pct >= 99;
+              const accent = subjectAccent(m.subject_name || "Umum");
+              return (
+                <div
+                  key={m.id}
+                  className="rounded-xl p-4 flex flex-col gap-3"
+                  style={{ background: C.base.surfaceAlt, border: `1px solid ${C.base.border}`, boxShadow: S.card }}
+                >
+                  <div className="flex items-center justify-between gap-2 text-xs">
+                    <span className="font-semibold truncate" style={{ color: accent }}>
+                      {m.subject_name || t("Umum")}
+                    </span>
+                    <span
+                      className="px-2 py-0.5 rounded font-semibold shrink-0"
+                      style={{
+                        background: done ? C.ok.bg : pct > 0 ? C.brand.bg : C.base.surfaceSoft,
+                        color: done ? C.ok.dark : pct > 0 ? C.brand.dark : C.base.textMuted,
+                      }}
+                    >
+                      {done ? t("Selesai") : `${pct}%`}
+                    </span>
+                  </div>
+                  <div className="font-semibold text-sm line-clamp-2" style={{ color: C.base.text }}>
+                    {m.title}
+                  </div>
+                  <div className="h-1.5 rounded-full overflow-hidden" style={{ background: C.base.surfaceSoft }}>
+                    <div
+                      className="h-full rounded-full"
+                      style={{ width: `${done ? 100 : pct}%`, background: done ? C.ok.main : C.brand.main }}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => navigate(`/student/modules/${m.id}`)}
+                    className="mt-auto w-full inline-flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold min-h-[36px]"
+                    style={{
+                      background: done ? C.base.surface : C.brand.main,
+                      color: done ? C.base.text : "#FFFFFF",
+                      border: done ? `1px solid ${C.base.border}` : "none",
+                    }}
+                  >
+                    <PlayCircle size={14} />
+                    {done ? t("Baca Ulang") : pct > 0 ? t("Lanjutkan") : t("Buka Materi")}
+                  </button>
+                </div>
+              );
+            };
+
+            if (learningViewMode === "dock") {
+              return (
+                <CollectionDockStage
+                  items={modules.slice(0, 12)}
+                  getKey={(m) => m.id}
+                  dockTitle={t("Dock Modul")}
+                  getTileLabel={(m) => m.title}
+                  renderStage={(m) => renderDashModuleCard(m)}
+                  renderDockTile={(m) => {
+                    const pct = Math.max(0, Math.min(100, Math.round(Number(m.max_scroll_percent) || 0)));
+                    return (
+                      <div className="flex flex-col gap-1">
+                        <div className="text-xs font-semibold line-clamp-1" style={{ color: C.base.text }}>{m.title}</div>
+                        <div className="text-[11px] tabular-nums" style={{ color: C.base.textMuted }}>
+                          {m.completed ? t("Selesai") : `${pct}%`} · {m.estimated_minutes} mnt
+                        </div>
+                      </div>
+                    );
+                  }}
+                />
+              );
+            }
+            if (learningViewMode === "coverflow") {
+              return (
+                <CollectionCoverFlowStage
+                  items={modules.slice(0, 12)}
+                  getKey={(m) => m.id}
+                  getTitle={(m) => m.title}
+                  getSubtitle={(m) => `${m.subject_name || t("Umum")} · ${m.estimated_minutes} ${t("menit")}`}
+                  compact
+                  cardWidth={340}
+                  stageHeight={300}
+                  renderCard={(m) => renderDashModuleCard(m)}
+                />
+              );
+            }
+            return (
+              <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+                {modules.slice(0, 6).map((m) => renderDashModuleCard(m))}
+              </div>
+            );
+          })()
+        ) : assignments.length === 0 ? (
+          <div className="rounded-xl p-6 text-center text-sm" style={{ background: C.base.surfaceMuted, border: `1px dashed ${C.base.dashed}`, color: C.base.textMuted }}>
+            {t("Belum ada tugas untuk kelasmu.")}
           </div>
-        ) : fileView === "list" ? (
-          <div className="overflow-x-auto">
-            <table className="w-full text-sm">
-              <thead>
-                <tr style={{ background: C.base.surfaceMuted, color: C.base.textMuted }}>
-                  <th className="text-left px-4 py-3 font-medium">{t("File")}</th>
-                  <th className="text-left px-4 py-3 font-medium">{t("Ukuran")}</th>
-                  <th className="text-left px-4 py-3 font-medium">{t("Tanggal")}</th>
-                  <th className="text-right px-4 py-3 font-medium">{t("Aksi")}</th>
-                </tr>
-              </thead>
-              <tbody>
-                {myFiles.map((f) => (
-                  <tr key={f.id} className="cbt-row-hover" style={{ borderTop: `1px solid ${C.base.borderLight}` }}>
-                    <td className="px-4 py-3">
-                      <a
-                        href={f.path}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="font-medium hover:underline"
-                        style={{ color: C.brand.main, wordBreak: "break-all" }}
-                      >
-                        {f.file_name}
-                      </a>
-                    </td>
-                    <td className="px-4 py-3 whitespace-nowrap tabular-nums" style={{ color: C.base.textMuted }}>
-                      {formatFileSize(Number(f.size_bytes || 0))}
-                    </td>
-                    <td className="px-4 py-3 whitespace-nowrap tabular-nums" style={{ color: C.base.textMuted }}>
-                      {formatFileDate(f.created_at)}
-                    </td>
-                    <td className="px-4 py-3 text-right whitespace-nowrap">
-                      <button
-                        type="button"
-                        onClick={() => copyFileLink(f.path)}
-                        className="inline-flex items-center gap-1 text-xs font-semibold px-3 py-1.5 rounded-lg mr-2 min-h-[34px]"
-                        style={{ background: C.base.surfaceSoft, color: C.base.text, border: `1px solid ${C.base.border}` }}
-                      >
-                        <Copy size={12} />
-                        {t("Salin Link")}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => handleDeleteFile(f)}
-                        className="inline-flex items-center gap-1 text-xs font-semibold px-3 py-1.5 rounded-lg min-h-[34px]"
-                        style={{ background: C.danger.bg, color: C.danger.text }}
-                      >
-                        <Trash2 size={12} />
-                        {t("Hapus")}
-                      </button>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
-        ) : fileView === "details" ? (
-          <FileDetailsList files={myFiles} onCopyLink={copyFileLink} onDelete={handleDeleteFile} />
-        ) : fileView === "grid" ? (
-          <FileGrid files={myFiles} onCopyLink={copyFileLink} onDelete={handleDeleteFile} />
-        ) : (
-          <FilePreview files={myFiles} onCopyLink={copyFileLink} onDelete={handleDeleteFile} />
-        )}
+        ) : (() => {
+          const renderDashAssignmentCard = (a: AssignmentRow) => {
+            const st = a.submission_status;
+            const stLabel =
+              st === "graded" ? t("Sudah Dinilai") :
+              st === "submitted" ? t("Terkumpul") :
+              st === "returned" ? t("Dikembalikan") :
+              t("Belum Dikumpulkan");
+            const stColor =
+              st === "graded" ? C.ok.dark :
+              st === "submitted" ? C.brand.dark :
+              st === "returned" ? C.warn.dark : C.base.textMuted;
+            const stBg =
+              st === "graded" ? C.ok.bg :
+              st === "submitted" ? C.brand.bg :
+              st === "returned" ? C.warn.bg : C.base.surfaceSoft;
+            return (
+              <div
+                key={a.id}
+                className="rounded-xl p-4 flex flex-col gap-3"
+                style={{ background: C.base.surfaceAlt, border: `1px solid ${C.base.border}`, boxShadow: S.card }}
+              >
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="px-2 py-0.5 rounded font-semibold" style={{ background: stBg, color: stColor }}>
+                    {stLabel}
+                  </span>
+                  {a.score != null && (
+                    <span className="font-bold tabular-nums" style={{ color: C.ok.main }}>
+                      {Number(a.score)}/{Number(a.max_score) || 100}
+                    </span>
+                  )}
+                </div>
+                <div>
+                  <div className="font-semibold text-sm line-clamp-2" style={{ color: C.base.text }}>{a.title}</div>
+                  <div className="text-xs mt-1 truncate" style={{ color: C.base.textMuted }}>
+                    {a.subject_name || t("Umum")}
+                    {a.due_at ? ` · ${new Date(a.due_at).toLocaleDateString("id-ID", { day: "numeric", month: "short" })}` : ""}
+                  </div>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => navigate("/student/assignments")}
+                  className="mt-auto w-full inline-flex items-center justify-center gap-1.5 py-2 rounded-lg text-xs font-semibold min-h-[36px]"
+                  style={{
+                    background: st === "graded" ? C.base.surface : C.brand.main,
+                    color: st === "graded" ? C.base.text : "#FFFFFF",
+                    border: st === "graded" ? `1px solid ${C.base.border}` : "none",
+                  }}
+                >
+                  <FileText size={14} />
+                  {st === "graded" ? t("Lihat Nilai") : st ? t("Lihat Jawaban") : t("Kerjakan Tugas")}
+                </button>
+              </div>
+            );
+          };
+
+          if (learningViewMode === "dock") {
+            return (
+              <CollectionDockStage
+                items={assignments.slice(0, 12)}
+                getKey={(a) => a.id}
+                dockTitle={t("Dock Tugas")}
+                getTileLabel={(a) => a.title}
+                renderStage={(a) => renderDashAssignmentCard(a)}
+                renderDockTile={(a) => (
+                  <div className="flex flex-col gap-1">
+                    <div className="text-xs font-semibold line-clamp-1" style={{ color: C.base.text }}>{a.title}</div>
+                    <div className="text-[11px] truncate" style={{ color: C.base.textMuted }}>
+                      {a.subject_name || t("Umum")}
+                    </div>
+                  </div>
+                )}
+              />
+            );
+          }
+          if (learningViewMode === "coverflow") {
+            return (
+              <CollectionCoverFlowStage
+                items={assignments.slice(0, 12)}
+                getKey={(a) => a.id}
+                getTitle={(a) => a.title}
+                getSubtitle={(a) => `${a.subject_name || t("Umum")} · Maks ${Number(a.max_score) || 100} poin`}
+                compact
+                cardWidth={340}
+                stageHeight={300}
+                renderCard={(a) => renderDashAssignmentCard(a)}
+              />
+            );
+          }
+          return (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
+              {assignments.slice(0, 6).map((a) => renderDashAssignmentCard(a))}
+            </div>
+          );
+        })()}
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-5 gap-4 sm:gap-6">
         {/* Upcoming exams */}
         <div className="lg:col-span-3 space-y-3 sm:space-y-4 min-w-0">
-          <h2 className="font-bold text-base" style={{ color: C.base.text, fontFamily: "var(--font-serif)" }}>
-            {t("Upcoming Exams")}
-          </h2>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h2 className="font-bold text-base" style={{ color: C.base.text, fontFamily: "var(--font-serif)" }}>
+              {t("Upcoming Exams")}
+            </h2>
+            {upcoming.length > 0 && (
+              <ViewModeSwitcher value={examViewMode} onChange={setExamViewMode} compact />
+            )}
+          </div>
           {upcoming.length === 0 && (
             <div className="rounded-2xl p-6 text-center" style={{ background: C.base.surface, border: `1px dashed ${C.base.dashed}` }}>
               <div className="inline-flex w-11 h-11 rounded-xl items-center justify-center mb-2.5" style={{ background: C.base.surfaceSoft, color: C.base.textFaint }}>
@@ -785,118 +982,176 @@ export default function StudentDashboard() {
               <p className="text-xs mt-1" style={{ color: C.base.textMuted }}>{t("New exams assigned to your class will appear here.")}</p>
             </div>
           )}
-          {upcoming.map((exam) => (
-            <div
-              key={exam.id}
-              className="cbt-card rounded-2xl p-4 sm:p-5"
-              style={{
-                background: C.base.surface,
-                border: `1.5px solid ${exam.status === "open" ? C.ok.border : C.base.border}`,
-                boxShadow: S.card,
-              }}
-            >
-              <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2 mb-3">
-                <div className="min-w-0">
-                  <div className="flex items-center gap-2 text-xs mb-1 flex-wrap">
-                    <span className="font-semibold truncate" style={{ color: colorOfSubject(exam.subject) }}>
-                      {exam.subject}
-                    </span>
-                    <span style={{ color: C.base.textFaint }} aria-hidden>·</span>
-                    <span
-                      className="font-semibold"
-                      style={{ color: exam.status === "open" ? C.ok.dark : C.brand.dark }}
-                    >
-                      {exam.status === "open" ? t("Open Now") : t("Upcoming")}
-                    </span>
-                  </div>
-                  <h3 className="font-semibold text-sm sm:text-base" style={{ color: C.base.text }}>{exam.title}</h3>
-                  <div className="text-xs sm:text-sm mt-1 tabular-nums" style={{ color: C.base.textMuted }}>
-                    {exam.date} · {exam.startTime} · {exam.duration} min · {exam.questionCount} questions
+          {upcoming.length > 0 && (() => {
+            const renderUpcomingExamCard = (exam: UpcomingExam) => (
+              <div
+                key={exam.id}
+                className="cbt-card rounded-2xl p-4 sm:p-5"
+                style={{
+                  background: C.base.surface,
+                  border: `1.5px solid ${exam.status === "open" ? C.ok.border : C.base.border}`,
+                  boxShadow: S.card,
+                }}
+              >
+                <div className="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-2 mb-3">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-2 text-xs mb-1 flex-wrap">
+                      <span className="font-semibold truncate" style={{ color: colorOfSubject(exam.subject) }}>
+                        {exam.subject}
+                      </span>
+                      <span style={{ color: C.base.textFaint }} aria-hidden>·</span>
+                      <span
+                        className="font-semibold"
+                        style={{ color: exam.status === "open" ? C.ok.dark : C.brand.dark }}
+                      >
+                        {exam.status === "open" ? t("Open Now") : t("Upcoming")}
+                      </span>
+                    </div>
+                    <h3 className="font-semibold text-sm sm:text-base" style={{ color: C.base.text }}>{exam.title}</h3>
+                    <div className="text-xs sm:text-sm mt-1 tabular-nums" style={{ color: C.base.textMuted }}>
+                      {exam.date} · {exam.startTime} · {exam.duration} min · {exam.questionCount} questions
+                    </div>
                   </div>
                 </div>
-              </div>
 
-              {(exam.sebRequired || exam.tokenRequired) && (
-                <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 mb-4 text-xs" style={{ color: C.base.textMuted }}>
-                  {exam.sebRequired && (
-                    <span className="inline-flex items-center gap-1.5" style={{ color: C.brand.dark }}>
-                      <ShieldCheck size={13} />
-                      {t("SEB Required")}
-                    </span>
-                  )}
-                  {exam.tokenRequired && (
-                    <span className="inline-flex items-center gap-1.5" style={{ color: C.purple.dark }}>
-                      <KeyRound size={13} />
-                      {t("Token Required")}
-                    </span>
-                  )}
-                </div>
-              )}
+                {(exam.sebRequired || exam.tokenRequired) && (
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5 mb-4 text-xs" style={{ color: C.base.textMuted }}>
+                    {exam.sebRequired && (
+                      <span className="inline-flex items-center gap-1.5" style={{ color: C.brand.dark }}>
+                        <ShieldCheck size={13} />
+                        {t("SEB Required")}
+                      </span>
+                    )}
+                    {exam.tokenRequired && (
+                      <span className="inline-flex items-center gap-1.5" style={{ color: C.purple.dark }}>
+                        <KeyRound size={13} />
+                        {t("Token Required")}
+                      </span>
+                    )}
+                  </div>
+                )}
 
-              {exam.status === "open" && (
-                <div className="space-y-3">
-                  {exam.tokenRequired && (
-                    <div>
-                      <label className="block text-xs font-medium mb-1.5" style={{ color: C.base.textBody }}>
-                        {t("Enter Entry Token")}
-                      </label>
-                      <div className="flex flex-col sm:flex-row gap-2">
-                        <input
-                          type="text"
-                          placeholder={t("6-character token (e.g. MX7K2P)")}
-                          maxLength={6}
-                          value={tokenInputs[exam.id] ?? ""}
-                          onChange={(ev) =>
-                            setTokenInputs((p) => ({ ...p, [exam.id]: ev.target.value.toUpperCase() }))
-                          }
-                          disabled={tokenCheckingId === exam.id}
-                          className="flex-1 px-3.5 py-2.5 rounded-xl text-sm outline-none text-center tracking-widest font-bold uppercase min-h-[46px]"
-                          style={{
-                            border: `1px solid ${tokenErrors[exam.id] ? C.danger.border : C.base.border}`,
-                            color: C.brand.dark,
-                            fontFamily: "var(--font-mono)",
-                            background: C.base.surfaceMuted,
-                            boxShadow: S.inset,
-                          }}
-                        />
-                        <button
-                          onClick={() => handleStartExam(exam)}
-                          disabled={tokenCheckingId === exam.id}
-                          className="inline-flex items-center justify-center gap-1.5 px-5 py-2.5 rounded-xl text-sm font-semibold hover:opacity-95 disabled:opacity-60 transition-all min-h-[46px] active:scale-[0.98] whitespace-nowrap"
-                          style={{ background: C.ok.main, color: "#FFFFFF", boxShadow: S.btnSuccess }}
-                        >
-                          {tokenCheckingId === exam.id ? t("Memeriksa…") : t("Start Exam")}
-                          <ArrowRight size={15} />
-                        </button>
+                {exam.status === "open" && (
+                  <div className="space-y-3">
+                    {exam.tokenRequired && (
+                      <div>
+                        <label className="block text-xs font-medium mb-1.5" style={{ color: C.base.textBody }}>
+                          {t("Enter Entry Token")}
+                        </label>
+                        <div className="flex flex-col sm:flex-row gap-2">
+                          <input
+                            type="text"
+                            placeholder={t("6-character token (e.g. MX7K2P)")}
+                            maxLength={6}
+                            value={tokenInputs[exam.id] ?? ""}
+                            onChange={(ev) =>
+                              setTokenInputs((p) => ({ ...p, [exam.id]: ev.target.value.toUpperCase() }))
+                            }
+                            disabled={tokenCheckingId === exam.id}
+                            className="flex-1 px-3.5 py-2.5 rounded-xl text-sm outline-none text-center tracking-widest font-bold uppercase min-h-[46px]"
+                            style={{
+                              border: `1px solid ${tokenErrors[exam.id] ? C.danger.border : C.base.border}`,
+                              color: C.brand.dark,
+                              fontFamily: "var(--font-mono)",
+                              background: C.base.surfaceMuted,
+                              boxShadow: S.inset,
+                            }}
+                          />
+                          <button
+                            onClick={() => handleStartExam(exam)}
+                            disabled={tokenCheckingId === exam.id}
+                            className="inline-flex items-center justify-center gap-1.5 px-5 py-2.5 rounded-xl text-sm font-semibold hover:opacity-95 disabled:opacity-60 transition-all min-h-[46px] active:scale-[0.98] whitespace-nowrap"
+                            style={{ background: C.ok.main, color: "#FFFFFF", boxShadow: S.btnSuccess }}
+                          >
+                            {tokenCheckingId === exam.id ? t("Memeriksa…") : t("Start Exam")}
+                            <ArrowRight size={15} />
+                          </button>
+                        </div>
+                        {tokenErrors[exam.id] && (
+                          <p className="text-xs mt-1.5" style={{ color: C.danger.text }}>
+                            {tokenErrors[exam.id]}
+                          </p>
+                        )}
                       </div>
-                      {tokenErrors[exam.id] && (
-                        <p className="text-xs mt-1.5" style={{ color: C.danger.text }}>
-                          {tokenErrors[exam.id]}
-                        </p>
-                      )}
+                    )}
+                    {!exam.tokenRequired && (
+                      <button
+                        onClick={() => navigate(`/student/exam/${exam.id}`)}
+                        className="w-full inline-flex items-center justify-center gap-2 py-3 rounded-xl text-sm font-semibold hover:opacity-95 transition-all min-h-[46px] active:scale-[0.99]"
+                        style={{ background: C.ok.main, color: "#FFFFFF", boxShadow: S.btnSuccess }}
+                      >
+                        {t("Start Exam")}
+                        <ArrowRight size={15} />
+                      </button>
+                    )}
+                  </div>
+                )}
+              </div>
+            );
+
+            if (examViewMode === "dock") {
+              return (
+                <CollectionDockStage
+                  items={upcoming}
+                  getKey={(e) => e.id}
+                  dockTitle={t("Dock Ujian")}
+                  getTileLabel={(e) => e.title}
+                  renderStage={(exam) => renderUpcomingExamCard(exam)}
+                  renderDockTile={(exam) => (
+                    <div className="flex flex-col gap-1">
+                      <span
+                        className="text-[10px] font-semibold"
+                        style={{ color: exam.status === "open" ? C.ok.dark : C.brand.dark }}
+                      >
+                        {exam.status === "open" ? t("Open Now") : t("Upcoming")}
+                      </span>
+                      <div className="text-xs font-semibold line-clamp-1" style={{ color: C.base.text }}>
+                        {exam.title}
+                      </div>
+                      <div className="text-[11px] tabular-nums" style={{ color: C.base.textMuted }}>
+                        {exam.duration}m · {exam.questionCount} soal
+                      </div>
                     </div>
                   )}
-                  {!exam.tokenRequired && (
-                    <button
-                      onClick={() => navigate(`/student/exam/${exam.id}`)}
-                      className="w-full inline-flex items-center justify-center gap-2 py-3 rounded-xl text-sm font-semibold hover:opacity-95 transition-all min-h-[46px] active:scale-[0.99]"
-                      style={{ background: C.ok.main, color: "#FFFFFF", boxShadow: S.btnSuccess }}
-                    >
-                      {t("Start Exam")}
-                      <ArrowRight size={15} />
-                    </button>
-                  )}
-                </div>
-              )}
-            </div>
-          ))}
+                />
+              );
+            }
+
+            if (examViewMode === "coverflow") {
+              return (
+                <CollectionCoverFlowStage
+                  items={upcoming}
+                  getKey={(e) => e.id}
+                  getTitle={(e) => e.title}
+                  getSubtitle={(e) => `${e.subject} · ${e.startTime} · ${e.duration} min`}
+                  compact
+                  cardWidth={380}
+                  stageHeight={340}
+                  renderCard={(exam) => renderUpcomingExamCard(exam)}
+                />
+              );
+            }
+
+            return <div className="space-y-3">{upcoming.map(renderUpcomingExamCard)}</div>;
+          })()}
         </div>
 
         {/* Results history */}
         <div className="lg:col-span-2 space-y-3 sm:space-y-4 min-w-0">
-          <h2 className="font-bold text-base" style={{ color: C.base.text, fontFamily: "var(--font-serif)" }}>
-            {t("Recent Results")}
-          </h2>
+          <div className="flex items-center justify-between gap-2">
+            <h2 className="font-bold text-base" style={{ color: C.base.text, fontFamily: "var(--font-serif)" }}>
+              {t("Recent Results")}
+            </h2>
+            <button
+              type="button"
+              onClick={() => navigate("/student/summary")}
+              className="inline-flex items-center gap-1 text-xs font-semibold hover:underline"
+              style={{ color: C.brand.main }}
+            >
+              {t("Ringkasan")}
+              <ArrowRight size={12} />
+            </button>
+          </div>
           {completed.length === 0 && (
             <div className="rounded-2xl p-6 text-center" style={{ background: C.base.surface, border: `1px dashed ${C.base.dashed}` }}>
               <div className="inline-flex w-11 h-11 rounded-xl items-center justify-center mb-2.5" style={{ background: C.base.surfaceSoft, color: C.base.textFaint }}>
@@ -984,6 +1239,130 @@ export default function StudentDashboard() {
             );
           })}
         </div>
+      </div>
+
+      {/* My Files */}
+      <div
+        className="cbt-card rounded-2xl p-4 sm:p-5"
+        style={{ background: C.base.surface, border: `1px solid ${C.base.border}`, boxShadow: S.card }}
+      >
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl flex items-center justify-center shrink-0" style={{ background: C.brand.bg, color: C.brand.main }}>
+              <FolderOpen size={17} />
+            </div>
+            <div>
+              <h2 className="font-bold text-base" style={{ color: C.base.text, fontFamily: "var(--font-serif)" }}>
+                {t("File Saya")}
+              </h2>
+              <p className="text-xs mt-0.5" style={{ color: C.base.textMuted }}>
+                {t("Berkas yang pernah kamu unggah.")}
+              </p>
+            </div>
+          </div>
+          <FileViewSwitcher value={fileView} onChange={changeFileView} />
+        </div>
+
+        {filesMsg && (
+          <div
+            className="mb-3 rounded-xl px-3 py-2 text-xs flex items-center gap-2"
+            style={{
+              background: filesMsg.type === "ok" ? C.ok.bg : C.danger.bg,
+              color: filesMsg.type === "ok" ? C.ok.dark : C.danger.text,
+              border: `1px solid ${filesMsg.type === "ok" ? C.ok.border : C.danger.border}`,
+            }}
+          >
+            {filesMsg.type === "ok" ? <Check size={14} /> : <AlertTriangle size={14} />}
+            <span>{filesMsg.text}</span>
+          </div>
+        )}
+
+        {filesLoading ? (
+          <div className="py-10 text-center text-sm" style={{ color: C.base.textFaint }}>
+            {t("Memuat daftar file…")}
+          </div>
+        ) : myFiles.length === 0 ? (
+          <div className="py-10 text-center">
+            <div className="inline-flex w-11 h-11 rounded-xl items-center justify-center mb-3" style={{ background: C.base.surfaceSoft, color: C.base.textFaint }}>
+              <FolderOpen size={20} />
+            </div>
+            <p className="text-sm" style={{ color: C.base.textMuted }}>
+              {t("Belum ada file. Upload dokumen, gambar, atau materi melalui tombol di atas.")}
+            </p>
+          </div>
+        ) : (
+          <div className="space-y-3">
+            {fileView === "list" ? (
+              <div className="overflow-x-auto">
+                <table className="w-full text-sm">
+                  <thead>
+                    <tr style={{ background: C.base.surfaceMuted, color: C.base.textMuted }}>
+                      <th className="text-left px-4 py-3 font-medium">{t("File")}</th>
+                      <th className="text-left px-4 py-3 font-medium">{t("Ukuran")}</th>
+                      <th className="text-left px-4 py-3 font-medium">{t("Tanggal")}</th>
+                      <th className="text-right px-4 py-3 font-medium">{t("Aksi")}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {filesTable.rows.map((f) => (
+                      <tr key={f.id} className="cbt-row-hover" style={{ borderTop: `1px solid ${C.base.borderLight}` }}>
+                        <td className="px-4 py-3">
+                          <a
+                            href={f.path}
+                            target="_blank"
+                            rel="noreferrer"
+                            className="font-medium hover:underline"
+                            style={{ color: C.brand.main, wordBreak: "break-all" }}
+                          >
+                            {f.file_name}
+                          </a>
+                        </td>
+                        <td className="px-4 py-3 whitespace-nowrap tabular-nums" style={{ color: C.base.textMuted }}>
+                          {formatFileSize(Number(f.size_bytes || 0))}
+                        </td>
+                        <td className="px-4 py-3 whitespace-nowrap tabular-nums" style={{ color: C.base.textMuted }}>
+                          {formatFileDate(f.created_at)}
+                        </td>
+                        <td className="px-4 py-3 text-right whitespace-nowrap">
+                          <button
+                            type="button"
+                            onClick={() => copyFileLink(f.path)}
+                            className="inline-flex items-center gap-1 text-xs font-semibold px-3 py-1.5 rounded-lg mr-2 min-h-[34px]"
+                            style={{ background: C.base.surfaceSoft, color: C.base.text, border: `1px solid ${C.base.border}` }}
+                          >
+                            <Copy size={12} />
+                            {t("Salin Link")}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => handleDeleteFile(f)}
+                            className="inline-flex items-center gap-1 text-xs font-semibold px-3 py-1.5 rounded-lg min-h-[34px]"
+                            style={{ background: C.danger.bg, color: C.danger.text }}
+                          >
+                            <Trash2 size={12} />
+                            {t("Hapus")}
+                          </button>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            ) : fileView === "details" ? (
+              <FileDetailsList files={filesTable.rows} onCopyLink={copyFileLink} onDelete={handleDeleteFile} />
+            ) : fileView === "grid" ? (
+              <FileGrid files={filesTable.rows} onCopyLink={copyFileLink} onDelete={handleDeleteFile} />
+            ) : (
+              <FilePreview files={filesTable.rows} onCopyLink={copyFileLink} onDelete={handleDeleteFile} />
+            )}
+
+            {myFiles.length > 8 && (
+              <div className="pt-2 border-t" style={{ borderColor: C.base.borderLight }}>
+                <TablePagination {...filesTable.paginationProps} style={{ borderTop: "none" }} />
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {deleteConfirmFile && (

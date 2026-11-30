@@ -1,4 +1,12 @@
-import type { HairStyle, PlayerRole } from './schoolMap';
+import type {
+  BagStyle,
+  EyeStyle,
+  GlassesStyle,
+  HairStyle,
+  HeadAccessory,
+  PlayerRole,
+  ShoeStyle,
+} from './schoolMap';
 
 export type GameState = 'TITLE_MENU' | 'PLAYING';
 
@@ -7,6 +15,12 @@ export interface CharacterConfig {
   hairStyle: HairStyle;
   hairColor: string;
   skinColor: string;
+  eyeStyle: EyeStyle;
+  glasses: GlassesStyle;
+  headAccessory: HeadAccessory;
+  bagStyle: BagStyle;
+  shoeStyle: ShoeStyle;
+  accentColor: string;
 }
 
 export interface ChatMessage {

@@ -31,7 +31,19 @@ export type ObjectType =
   | 'gate';
 
 export type PlayerRole = 'sma' | 'smp' | 'osis' | 'guru';
-export type HairStyle = 'short' | 'long' | 'hijab';
+export type HairStyle =
+  | 'short'
+  | 'spiky'
+  | 'bob'
+  | 'ponytail'
+  | 'long'
+  | 'hijab'
+  | 'hijab_shawl';
+export type EyeStyle = 'normal' | 'cheerful' | 'cool' | 'focused';
+export type GlassesStyle = 'none' | 'round' | 'square' | 'shades';
+export type HeadAccessory = 'none' | 'cap' | 'headband' | 'ribbon' | 'peci' | 'brooch';
+export type BagStyle = 'none' | 'backpack' | 'sling' | 'tote';
+export type ShoeStyle = 'sneakers' | 'loafers' | 'sport';
 export type Direction = 'n' | 's' | 'e' | 'w';
 
 export interface PlayerState {
@@ -41,6 +53,12 @@ export interface PlayerState {
   hairStyle: HairStyle;
   hairColor: string;
   skinColor: string;
+  eyeStyle?: EyeStyle;
+  glasses?: GlassesStyle;
+  headAccessory?: HeadAccessory;
+  bagStyle?: BagStyle;
+  shoeStyle?: ShoeStyle;
+  accentColor?: string;
   wx: number;
   wy: number;
   dir: Direction;

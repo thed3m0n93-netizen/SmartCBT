@@ -6,6 +6,7 @@ import {
   CheckCircle2,
   HelpCircle,
   LayoutDashboard,
+  RotateCw,
   UserCog,
   Volume2,
   VolumeX,
@@ -44,14 +45,14 @@ const ToastStack: React.FC<ToastStackProps> = ({ toasts, onDismiss, compact = fa
           key={item.id}
           type="button"
           onClick={() => onDismiss(item.id)}
-          className={`w-full text-left rounded-lg font-medium shadow-lg border backdrop-blur-md flex items-center transition-opacity ${
+          className={`w-full text-left rounded-lg font-medium shadow-lg border flex items-center transition-opacity ${
             compact ? 'px-2.5 py-1.5 text-[11px] gap-1.5' : 'px-3 py-2 text-xs gap-2'
           } ${
             item.tone === 'ok'
-              ? 'bg-emerald-950/90 border-emerald-500/50 text-emerald-100'
+              ? 'bg-emerald-950/95 border-emerald-500/50 text-emerald-100'
               : item.tone === 'warn'
-              ? 'bg-rose-950/90 border-rose-500/50 text-rose-100'
-              : 'bg-slate-900/90 border-sky-500/50 text-sky-100'
+              ? 'bg-rose-950/95 border-rose-500/50 text-rose-100'
+              : 'bg-slate-900/95 border-sky-500/50 text-sky-100'
           }`}
         >
           {item.tone === 'ok' ? (
@@ -90,6 +91,7 @@ interface GameHudProps {
   nearbyAction: NearbyInteraction | null;
   minimapRef: React.RefObject<HTMLCanvasElement | null>;
   onAdjustZoom: (delta: number) => void;
+  onRotateCamera: () => void;
   onToggleMute: () => void;
   onToggleControls: () => void;
   onCloseControls: () => void;
@@ -117,6 +119,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   nearbyAction,
   minimapRef,
   onAdjustZoom,
+  onRotateCamera,
   onToggleMute,
   onToggleControls,
   onCloseControls,
@@ -137,7 +140,7 @@ export const GameHud: React.FC<GameHudProps> = ({
   return (
     <>
       {/* Desktop / Tablet Top-Left: Player Stats */}
-      <div className="hidden md:block pointer-events-auto fixed top-3.5 left-3.5 w-60 bg-slate-900/85 backdrop-blur-md border border-slate-700/75 rounded-xl p-3.5 shadow-lg">
+      <div className="hidden md:block pointer-events-auto fixed top-3.5 left-3.5 w-60 bg-slate-900/94 border border-slate-700/80 rounded-xl p-3.5 shadow-lg">
         <div className="flex items-baseline justify-between gap-2">
           <span className="font-display font-bold text-sm text-slate-50 truncate">
             {playerName}
@@ -178,7 +181,7 @@ export const GameHud: React.FC<GameHudProps> = ({
       </div>
 
       {/* Desktop / Tablet Top-Center: Schedule & Current Zone */}
-      <div className="hidden md:block pointer-events-auto fixed top-3.5 left-1/2 -translate-x-1/2 bg-slate-900/85 backdrop-blur-md border border-slate-700/75 rounded-xl px-5 py-2 text-center shadow-lg min-w-[230px]">
+      <div className="hidden md:block pointer-events-auto fixed top-3.5 left-1/2 -translate-x-1/2 bg-slate-900/94 border border-slate-700/80 rounded-xl px-5 py-2 text-center shadow-lg min-w-[230px]">
         <div className="flex items-center justify-center gap-2 text-xs font-medium text-slate-300">
           <span className="font-semibold" style={{ color: phaseColor }}>
             {phase.name}
@@ -199,7 +202,7 @@ export const GameHud: React.FC<GameHudProps> = ({
       {/* Mobile Unified Top HUD Row */}
       <div className="md:hidden fixed top-2.5 inset-x-2.5 flex items-start justify-between gap-2 pointer-events-none">
         <div className="flex flex-col items-start gap-1.5 min-w-0 max-w-[54vw]">
-          <div className="pointer-events-auto w-full bg-slate-900/88 backdrop-blur-md border border-slate-700/75 rounded-xl p-2.5 shadow-lg">
+          <div className="pointer-events-auto w-full bg-slate-900/94 border border-slate-700/80 rounded-xl p-2.5 shadow-lg">
             <div className="flex items-baseline justify-between gap-1.5">
               <span className="font-display font-bold text-xs text-slate-50 truncate">
                 {playerName}
@@ -243,7 +246,7 @@ export const GameHud: React.FC<GameHudProps> = ({
             <button
               type="button"
               onClick={onOpenCustomizer}
-              className="inline-flex items-center gap-1 px-2 py-1.5 text-[11px] font-semibold rounded-lg border border-sky-500/40 bg-sky-950/75 text-sky-200 hover:text-white hover:bg-sky-900 backdrop-blur transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1 px-2 py-1.5 text-[11px] font-semibold rounded-lg border border-sky-500/50 bg-sky-950/90 text-sky-200 hover:text-white hover:bg-sky-900 transition-colors cursor-pointer"
               title="Ganti karakter & seragam"
             >
               <UserCog className="w-3 h-3" />
@@ -253,7 +256,7 @@ export const GameHud: React.FC<GameHudProps> = ({
               <button
                 type="button"
                 onClick={onExitToLobby}
-                className="inline-flex items-center gap-1 px-2 py-1.5 text-[11px] font-semibold rounded-lg border border-slate-700/75 bg-slate-900/85 text-slate-300 hover:text-white hover:bg-slate-800 backdrop-blur transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1 px-2 py-1.5 text-[11px] font-semibold rounded-lg border border-slate-700/80 bg-slate-900/94 text-slate-300 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
                 title="Kembali ke lobby"
               >
                 <ArrowLeft className="w-3 h-3" />
@@ -264,7 +267,7 @@ export const GameHud: React.FC<GameHudProps> = ({
               <button
                 type="button"
                 onClick={onExitToDashboard}
-                className="inline-flex items-center gap-1 px-2 py-1.5 text-[11px] font-semibold rounded-lg border border-slate-700/75 bg-slate-900/85 text-slate-200 hover:text-white hover:bg-slate-800 backdrop-blur transition-colors cursor-pointer"
+                className="inline-flex items-center gap-1 px-2 py-1.5 text-[11px] font-semibold rounded-lg border border-slate-700/80 bg-slate-900/94 text-slate-200 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
                 title="Kembali ke Dashboard Mode Biasa"
               >
                 <LayoutDashboard className="w-3 h-3" />
@@ -273,7 +276,7 @@ export const GameHud: React.FC<GameHudProps> = ({
             )}
           </div>
 
-          <div className="bg-slate-900/85 backdrop-blur-md border border-slate-700/75 rounded-xl p-1 flex items-center gap-0.5 shadow-lg">
+          <div className="bg-slate-900/94 border border-slate-700/80 rounded-xl p-1 flex items-center gap-0.5 shadow-lg">
             <button
               type="button"
               onClick={() => onAdjustZoom(-0.15)}
@@ -289,6 +292,14 @@ export const GameHud: React.FC<GameHudProps> = ({
               className="p-1.5 rounded-md text-slate-300 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
             >
               <ZoomIn className="w-3.5 h-3.5" />
+            </button>
+            <button
+              type="button"
+              onClick={onRotateCamera}
+              title="Putar kamera 3D 90°"
+              className="p-1.5 rounded-md text-slate-300 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
+            >
+              <RotateCw className="w-3.5 h-3.5" />
             </button>
             <button
               type="button"
@@ -324,8 +335,8 @@ export const GameHud: React.FC<GameHudProps> = ({
           <button
             type="button"
             onClick={onOpenCustomizer}
-            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold rounded-lg border border-sky-500/40 bg-sky-950/75 text-sky-200 hover:text-white hover:bg-sky-900 backdrop-blur transition-colors cursor-pointer"
-            title="Ganti karakter & seragam"
+            className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold rounded-lg border border-sky-500/50 bg-sky-950/92 text-sky-200 hover:text-white hover:bg-sky-900 transition-colors cursor-pointer"
+            title="Ganti karakter & personalisasi 3D"
           >
             <UserCog className="w-3 h-3" />
             <span>Karakter</span>
@@ -334,7 +345,7 @@ export const GameHud: React.FC<GameHudProps> = ({
             <button
               type="button"
               onClick={onExitToLobby}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold rounded-lg border border-slate-700/75 bg-slate-900/85 text-slate-300 hover:text-white hover:bg-slate-800 backdrop-blur transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold rounded-lg border border-slate-700/80 bg-slate-900/94 text-slate-300 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
               title="Kembali ke lobby"
             >
               <ArrowLeft className="w-3 h-3" />
@@ -345,7 +356,7 @@ export const GameHud: React.FC<GameHudProps> = ({
             <button
               type="button"
               onClick={onExitToDashboard}
-              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold rounded-lg border border-slate-700/75 bg-slate-900/85 text-slate-200 hover:text-white hover:bg-slate-800 backdrop-blur transition-colors cursor-pointer"
+              className="inline-flex items-center gap-1 px-2.5 py-1.5 text-[11px] font-semibold rounded-lg border border-slate-700/80 bg-slate-900/94 text-slate-200 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
               title="Kembali ke Dashboard Mode Biasa"
             >
               <LayoutDashboard className="w-3 h-3" />
@@ -354,7 +365,7 @@ export const GameHud: React.FC<GameHudProps> = ({
           )}
         </div>
 
-        <div className="bg-slate-900/85 backdrop-blur-md border border-slate-700/75 rounded-xl p-2 shadow-lg">
+        <div className="bg-slate-900/94 border border-slate-700/80 rounded-xl p-2 shadow-lg">
           {!isTouch && (
             <canvas
               ref={minimapRef}
@@ -363,7 +374,7 @@ export const GameHud: React.FC<GameHudProps> = ({
               className="block rounded-md border border-slate-800 bg-slate-950"
             />
           )}
-          <div className="mt-1.5 flex items-center justify-between gap-1">
+          <div className="mt-1.5 flex items-center justify-between gap-0.5">
             <button
               type="button"
               onClick={() => onAdjustZoom(-0.15)}
@@ -379,6 +390,14 @@ export const GameHud: React.FC<GameHudProps> = ({
               className="p-1.5 rounded-md text-slate-300 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
             >
               <ZoomIn className="w-4 h-4" />
+            </button>
+            <button
+              type="button"
+              onClick={onRotateCamera}
+              title="Putar kamera 3D 90° [Q]"
+              className="p-1.5 rounded-md text-slate-300 hover:text-white hover:bg-slate-800 transition-colors cursor-pointer"
+            >
+              <RotateCw className="w-4 h-4" />
             </button>
             <button
               type="button"
@@ -410,9 +429,10 @@ export const GameHud: React.FC<GameHudProps> = ({
         )}
 
         {showControls && (
-          <div className="w-60 bg-slate-900/92 backdrop-blur-md border border-slate-700/80 rounded-xl p-3 text-xs text-slate-300 space-y-1 shadow-xl">
-            <div className="font-semibold text-slate-100 mb-1">Panduan Kontrol</div>
+          <div className="w-60 bg-slate-900/96 border border-slate-700/80 rounded-xl p-3 text-xs text-slate-300 space-y-1 shadow-xl">
+            <div className="font-semibold text-slate-100 mb-1">Panduan Kontrol 3D</div>
             <div>WASD / Panah / Klik — Jalan</div>
+            <div>Q — Putar Sudut Kamera 90°</div>
             <div>Shift — Lari Cepat</div>
             <div>Spasi — Lompat</div>
             <div>E — Interaksi / Duduk</div>
@@ -427,7 +447,7 @@ export const GameHud: React.FC<GameHudProps> = ({
 
       {/* Mobile Controls Guide Popover */}
       {showControls && (
-        <div className="md:hidden pointer-events-auto fixed top-36 right-2.5 w-56 bg-slate-900/95 backdrop-blur-md border border-slate-700/80 rounded-xl p-3 text-xs text-slate-300 space-y-1 shadow-xl z-30">
+        <div className="md:hidden pointer-events-auto fixed top-36 right-2.5 w-56 bg-slate-900/96 border border-slate-700/80 rounded-xl p-3 text-xs text-slate-300 space-y-1 shadow-xl z-30">
           <div className="flex items-center justify-between mb-1">
             <span className="font-semibold text-slate-100">Panduan Kontrol</span>
             <button

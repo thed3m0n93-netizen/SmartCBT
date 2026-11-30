@@ -31,10 +31,15 @@ import {
   QUIZ_BANK,
   SCHEDULES,
   buildSchoolMap,
+  type BagStyle,
   type Direction,
+  type EyeStyle,
+  type GlassesStyle,
   type HairStyle,
+  type HeadAccessory,
   type PlayerRole,
   type PlayerState,
+  type ShoeStyle,
 } from "../../game/nusantara/schoolMap.js";
 
 export const GAME_SOCKET_PATH = "/game-socket.io";
@@ -49,7 +54,27 @@ let attached: Server | null = null;
 let loopsStarted = false;
 
 const VALID_UNIFORMS: PlayerRole[] = ["sma", "smp", "osis", "guru"];
-const VALID_HAIR_STYLES: HairStyle[] = ["short", "long", "hijab"];
+const VALID_HAIR_STYLES: HairStyle[] = [
+  "short",
+  "spiky",
+  "bob",
+  "ponytail",
+  "long",
+  "hijab",
+  "hijab_shawl",
+];
+const VALID_EYE_STYLES: EyeStyle[] = ["normal", "cheerful", "cool", "focused"];
+const VALID_GLASSES: GlassesStyle[] = ["none", "round", "square", "shades"];
+const VALID_HEAD_ACCESSORIES: HeadAccessory[] = [
+  "none",
+  "cap",
+  "headband",
+  "ribbon",
+  "peci",
+  "brooch",
+];
+const VALID_BAG_STYLES: BagStyle[] = ["none", "backpack", "sling", "tote"];
+const VALID_SHOE_STYLES: ShoeStyle[] = ["sneakers", "loafers", "sport"];
 const VALID_DIRS: Direction[] = ["n", "s", "e", "w"];
 const HEX_COLOR = /^#[0-9a-fA-F]{6}$/;
 
@@ -58,6 +83,12 @@ export interface CosmeticPayload {
   hairStyle?: string;
   hairColor?: string;
   skinColor?: string;
+  eyeStyle?: string;
+  glasses?: string;
+  headAccessory?: string;
+  bagStyle?: string;
+  shoeStyle?: string;
+  accentColor?: string;
 }
 
 export interface ResolvedCosmetics {
@@ -65,6 +96,23 @@ export interface ResolvedCosmetics {
   hairStyle: HairStyle;
   hairColor: string;
   skinColor: string;
+  eyeStyle: EyeStyle;
+  glasses: GlassesStyle;
+  headAccessory: HeadAccessory;
+  bagStyle: BagStyle;
+  shoeStyle: ShoeStyle;
+  accentColor: string;
+}
+
+function pickValid<T extends string>(
+  list: readonly T[],
+  incoming: unknown,
+  fallback: unknown,
+  def: T
+): T {
+  if (typeof incoming === "string" && list.includes(incoming as T)) return incoming as T;
+  if (typeof fallback === "string" && list.includes(fallback as T)) return fallback as T;
+  return def;
 }
 
 export function resolveCosmetics(
@@ -74,21 +122,19 @@ export function resolveCosmetics(
     hairStyle?: string | null;
     hairColor?: string | null;
     skinColor?: string | null;
+    eyeStyle?: string | null;
+    glasses?: string | null;
+    headAccessory?: string | null;
+    bagStyle?: string | null;
+    shoeStyle?: string | null;
+    accentColor?: string | null;
   } | null
 ): ResolvedCosmetics {
-  const role: PlayerRole = VALID_UNIFORMS.includes(payload?.role as PlayerRole)
-    ? (payload?.role as PlayerRole)
-    : VALID_UNIFORMS.includes(fallback?.role as PlayerRole)
-      ? (fallback?.role as PlayerRole)
-      : "sma";
+  const role = pickValid(VALID_UNIFORMS, payload?.role, fallback?.role, "sma");
+  const hairStyle = pickValid(VALID_HAIR_STYLES, payload?.hairStyle, fallback?.hairStyle, "short");
 
-  const hairStyle: HairStyle = VALID_HAIR_STYLES.includes(payload?.hairStyle as HairStyle)
-    ? (payload?.hairStyle as HairStyle)
-    : VALID_HAIR_STYLES.includes(fallback?.hairStyle as HairStyle)
-      ? (fallback?.hairStyle as HairStyle)
-      : "short";
-
-  const defaultHairColor = hairStyle === "hijab" ? "#f8fafc" : "#1e293b";
+  const isHijab = hairStyle === "hijab" || hairStyle === "hijab_shawl";
+  const defaultHairColor = isHijab ? "#f8fafc" : "#1e293b";
   const hairColor = HEX_COLOR.test(String(payload?.hairColor ?? ""))
     ? String(payload?.hairColor)
     : HEX_COLOR.test(String(fallback?.hairColor ?? ""))
@@ -101,16 +147,58 @@ export function resolveCosmetics(
       ? String(fallback?.skinColor)
       : "#f6d198";
 
-  return { role, hairStyle, hairColor, skinColor };
+  const eyeStyle = pickValid(VALID_EYE_STYLES, payload?.eyeStyle, fallback?.eyeStyle, "normal");
+  const glasses = pickValid(VALID_GLASSES, payload?.glasses, fallback?.glasses, "none");
+  const headAccessory = pickValid(
+    VALID_HEAD_ACCESSORIES,
+    payload?.headAccessory,
+    fallback?.headAccessory,
+    "none"
+  );
+  const bagStyle = pickValid(VALID_BAG_STYLES, payload?.bagStyle, fallback?.bagStyle, "none");
+  const shoeStyle = pickValid(VALID_SHOE_STYLES, payload?.shoeStyle, fallback?.shoeStyle, "sneakers");
+  const accentColor = HEX_COLOR.test(String(payload?.accentColor ?? ""))
+    ? String(payload?.accentColor)
+    : HEX_COLOR.test(String(fallback?.accentColor ?? ""))
+      ? String(fallback?.accentColor)
+      : "#0ea5e9";
+
+  return {
+    role,
+    hairStyle,
+    hairColor,
+    skinColor,
+    eyeStyle,
+    glasses,
+    headAccessory,
+    bagStyle,
+    shoeStyle,
+    accentColor,
+  };
 }
 
 function cosmeticsFromSavedRow(saved: GameStateRow | null) {
   if (!saved) return null;
+  let extra: Record<string, unknown> = {};
+  if (saved.cosmetics_json) {
+    try {
+      const parsed = JSON.parse(saved.cosmetics_json);
+      if (parsed && typeof parsed === "object") extra = parsed;
+    } catch {
+      /* ignore malformed JSON */
+    }
+  }
   return {
     role: saved.uniform,
     hairStyle: saved.hair_style,
     hairColor: saved.hair_color,
     skinColor: saved.skin_color,
+    eyeStyle: typeof extra.eyeStyle === "string" ? extra.eyeStyle : null,
+    glasses: typeof extra.glasses === "string" ? extra.glasses : null,
+    headAccessory: typeof extra.headAccessory === "string" ? extra.headAccessory : null,
+    bagStyle: typeof extra.bagStyle === "string" ? extra.bagStyle : null,
+    shoeStyle: typeof extra.shoeStyle === "string" ? extra.shoeStyle : null,
+    accentColor: typeof extra.accentColor === "string" ? extra.accentColor : null,
   };
 }
 
@@ -209,10 +297,7 @@ function registerHandlers(io: Server, roomRegistry: NusantaraRoomRegistry): void
       const alreadyJoined = roomRegistry.getPlayer(socket.id);
       if (alreadyJoined) {
         const nextCosmetics = resolveCosmetics(payload, alreadyJoined.player);
-        alreadyJoined.player.role = nextCosmetics.role;
-        alreadyJoined.player.hairStyle = nextCosmetics.hairStyle;
-        alreadyJoined.player.hairColor = nextCosmetics.hairColor;
-        alreadyJoined.player.skinColor = nextCosmetics.skinColor;
+        Object.assign(alreadyJoined.player, nextCosmetics);
 
         void saveGameState(
           alreadyJoined.meta.userId,
@@ -244,10 +329,7 @@ function registerHandlers(io: Server, roomRegistry: NusantaraRoomRegistry): void
         emitToRoom(io, alreadyJoined.meta.room, "playerUpdated", {
           id: socket.id,
           room: alreadyJoined.meta.room,
-          role: alreadyJoined.player.role,
-          hairStyle: alreadyJoined.player.hairStyle,
-          hairColor: alreadyJoined.player.hairColor,
-          skinColor: alreadyJoined.player.skinColor,
+          ...nextCosmetics,
         });
         return;
       }
@@ -298,6 +380,12 @@ function registerHandlers(io: Server, roomRegistry: NusantaraRoomRegistry): void
           hairStyle: cosmetics.hairStyle,
           hairColor: cosmetics.hairColor,
           skinColor: cosmetics.skinColor,
+          eyeStyle: cosmetics.eyeStyle,
+          glasses: cosmetics.glasses,
+          headAccessory: cosmetics.headAccessory,
+          bagStyle: cosmetics.bagStyle,
+          shoeStyle: cosmetics.shoeStyle,
+          accentColor: cosmetics.accentColor,
           wx: spawnX,
           wy: spawnY,
           dir,
@@ -366,19 +454,13 @@ function registerHandlers(io: Server, roomRegistry: NusantaraRoomRegistry): void
       if (!entry) return;
       const { player: p, meta: m } = entry;
       const nextCosmetics = resolveCosmetics(payload, p);
-      p.role = nextCosmetics.role;
-      p.hairStyle = nextCosmetics.hairStyle;
-      p.hairColor = nextCosmetics.hairColor;
-      p.skinColor = nextCosmetics.skinColor;
+      Object.assign(p, nextCosmetics);
 
       void saveGameState(m.userId, p, m.classId);
       emitToRoom(io, m.room, "playerUpdated", {
         id: socket.id,
         room: m.room,
-        role: p.role,
-        hairStyle: p.hairStyle,
-        hairColor: p.hairColor,
-        skinColor: p.skinColor,
+        ...nextCosmetics,
       });
     });
 

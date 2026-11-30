@@ -43,7 +43,7 @@ export const GameChatPanel: React.FC<GameChatPanelProps> = ({
       <button
         type="button"
         onClick={() => onToggleOpen(true)}
-        className="pointer-events-auto fixed z-30 flex items-center gap-1.5 px-3 py-2 rounded-full bg-slate-900/85 border border-slate-700/75 text-slate-200 text-xs font-semibold backdrop-blur"
+        className="pointer-events-auto fixed z-30 flex items-center gap-1.5 px-3 py-2 rounded-full bg-slate-900/94 border border-slate-700/80 text-slate-200 text-xs font-semibold"
         style={{
           left: 'calc(1rem + env(safe-area-inset-left))',
           bottom: 'calc(10.25rem + env(safe-area-inset-bottom))',
@@ -58,7 +58,7 @@ export const GameChatPanel: React.FC<GameChatPanelProps> = ({
   if (!chatOpen) return null;
 
   return (
-    <div className="pointer-events-auto fixed bottom-3.5 left-3.5 w-80 max-sm:w-[min(22rem,calc(100vw-1.5rem))] sm:w-96 bg-slate-900/85 backdrop-blur-md border border-slate-700/75 rounded-xl p-3 shadow-lg">
+    <div className="pointer-events-auto fixed bottom-3.5 left-3.5 w-80 max-sm:w-[min(22rem,calc(100vw-1.5rem))] sm:w-96 bg-slate-900/94 border border-slate-700/80 rounded-xl p-3 shadow-lg">
       <div className="flex items-center justify-between mb-1.5">
         <span className="text-[10px] uppercase tracking-wider text-slate-400 font-semibold">
           Obrolan

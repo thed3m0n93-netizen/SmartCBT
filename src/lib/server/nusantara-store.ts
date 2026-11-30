@@ -20,6 +20,7 @@ export interface GameStateRow {
   hair_style: string | null;
   hair_color: string | null;
   skin_color: string | null;
+  cosmetics_json?: string | null;
 }
 
 let gameTableReady: Promise<void> | null = null;
@@ -30,37 +31,39 @@ export function ensureGameTable(): Promise<void> {
       const mysql = isMySqlLike(getDbType());
       const ddl = mysql
         ? `CREATE TABLE IF NOT EXISTS game_nusantara_state (
-             user_id    CHAR(36)     NOT NULL,
-             class_id   BIGINT       NULL,
-             xp         INT          NOT NULL DEFAULT 0,
-             money      INT          NOT NULL DEFAULT 10000,
-             wx         DOUBLE       NULL,
-             wy         DOUBLE       NULL,
-             dir        VARCHAR(1)   NOT NULL DEFAULT 'n',
-             uniform    VARCHAR(8)   NOT NULL DEFAULT 'sma',
-             hair_style VARCHAR(12)  NOT NULL DEFAULT 'short',
-             hair_color VARCHAR(16)  NOT NULL DEFAULT '#1e293b',
-             skin_color VARCHAR(16)  NOT NULL DEFAULT '#f6d198',
-             updated_at TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+             user_id        CHAR(36)     NOT NULL,
+             class_id       BIGINT       NULL,
+             xp             INT          NOT NULL DEFAULT 0,
+             money          INT          NOT NULL DEFAULT 10000,
+             wx             DOUBLE       NULL,
+             wy             DOUBLE       NULL,
+             dir            VARCHAR(1)   NOT NULL DEFAULT 'n',
+             uniform        VARCHAR(8)   NOT NULL DEFAULT 'sma',
+             hair_style     VARCHAR(12)  NOT NULL DEFAULT 'short',
+             hair_color     VARCHAR(16)  NOT NULL DEFAULT '#1e293b',
+             skin_color     VARCHAR(16)  NOT NULL DEFAULT '#f6d198',
+             cosmetics_json TEXT         NULL,
+             updated_at     TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
              PRIMARY KEY (user_id),
              CONSTRAINT fk_gns_user FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
            )`
         : `CREATE TABLE IF NOT EXISTS game_nusantara_state (
-             user_id    UUID        NOT NULL,
-             class_id   BIGINT      NULL,
-             xp         INT         NOT NULL DEFAULT 0,
-             money      INT         NOT NULL DEFAULT 10000,
-             wx         DOUBLE PRECISION NULL,
-             wy         DOUBLE PRECISION NULL,
-             dir        VARCHAR(1)  NOT NULL DEFAULT 'n',
-             uniform    VARCHAR(8)  NOT NULL DEFAULT 'sma',
-             hair_style VARCHAR(12) NOT NULL DEFAULT 'short',
-             hair_color VARCHAR(16) NOT NULL DEFAULT '#1e293b',
-             skin_color VARCHAR(16) NOT NULL DEFAULT '#f6d198',
-             updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW(),
+             user_id        UUID        NOT NULL,
+             class_id       BIGINT      NULL,
+             xp             INT         NOT NULL DEFAULT 0,
+             money          INT         NOT NULL DEFAULT 10000,
+             wx             DOUBLE PRECISION NULL,
+             wy             DOUBLE PRECISION NULL,
+             dir            VARCHAR(1)  NOT NULL DEFAULT 'n',
+             uniform        VARCHAR(8)  NOT NULL DEFAULT 'sma',
+             hair_style     VARCHAR(12) NOT NULL DEFAULT 'short',
+             hair_color     VARCHAR(16) NOT NULL DEFAULT '#1e293b',
+             skin_color     VARCHAR(16) NOT NULL DEFAULT '#f6d198',
+             cosmetics_json TEXT        NULL,
+             updated_at     TIMESTAMPTZ NOT NULL DEFAULT NOW(),
              CONSTRAINT pk_game_nusantara_state PRIMARY KEY (user_id),
              CONSTRAINT fk_gns_user FOREIGN KEY (user_id)
-                 REFERENCES users(id) ON DELETE CASCADE
+                 REFERENCES users (id) ON DELETE CASCADE
            )`;
       await query(ddl, []);
       const requiredColumns: Array<{ name: string; mysqlDef: string; pgDef: string }> = [
@@ -68,6 +71,7 @@ export function ensureGameTable(): Promise<void> {
         { name: "hair_style", mysqlDef: "VARCHAR(12) NOT NULL DEFAULT 'short'", pgDef: "VARCHAR(12) NOT NULL DEFAULT 'short'" },
         { name: "hair_color", mysqlDef: "VARCHAR(16) NOT NULL DEFAULT '#1e293b'", pgDef: "VARCHAR(16) NOT NULL DEFAULT '#1e293b'" },
         { name: "skin_color", mysqlDef: "VARCHAR(16) NOT NULL DEFAULT '#f6d198'", pgDef: "VARCHAR(16) NOT NULL DEFAULT '#f6d198'" },
+        { name: "cosmetics_json", mysqlDef: "TEXT NULL", pgDef: "TEXT NULL" },
       ];
       for (const col of requiredColumns) {
         if (mysql) {
@@ -116,7 +120,7 @@ export async function loadGameState(userId: string): Promise<GameStateRow | null
   try {
     await ensureGameTable();
     return await queryOne<GameStateRow>(
-      `SELECT xp, money, wx, wy, dir, uniform, hair_style, hair_color, skin_color
+      `SELECT xp, money, wx, wy, dir, uniform, hair_style, hair_color, skin_color, cosmetics_json
        FROM game_nusantara_state WHERE user_id = $1`,
       [userId]
     );
@@ -138,15 +142,25 @@ export async function saveGameState(
     const safeClassId =
       numericClassId !== null && Number.isSafeInteger(numericClassId) ? numericClassId : null;
 
+    const cosmeticsJson = JSON.stringify({
+      eyeStyle: p.eyeStyle ?? "normal",
+      glasses: p.glasses ?? "none",
+      headAccessory: p.headAccessory ?? "none",
+      bagStyle: p.bagStyle ?? "none",
+      shoeStyle: p.shoeStyle ?? "sneakers",
+      accentColor: p.accentColor ?? "#0ea5e9",
+    });
+
     await query(
-      `INSERT INTO game_nusantara_state (user_id, class_id, xp, money, wx, wy, dir, uniform, hair_style, hair_color, skin_color, updated_at)
-       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, NOW())
+      `INSERT INTO game_nusantara_state (user_id, class_id, xp, money, wx, wy, dir, uniform, hair_style, hair_color, skin_color, cosmetics_json, updated_at)
+       VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, NOW())
        ON CONFLICT (user_id) DO UPDATE SET
          class_id = EXCLUDED.class_id,
          xp = EXCLUDED.xp, money = EXCLUDED.money, wx = EXCLUDED.wx,
          wy = EXCLUDED.wy, dir = EXCLUDED.dir, uniform = EXCLUDED.uniform,
          hair_style = EXCLUDED.hair_style, hair_color = EXCLUDED.hair_color,
-         skin_color = EXCLUDED.skin_color, updated_at = NOW()`,
+         skin_color = EXCLUDED.skin_color, cosmetics_json = EXCLUDED.cosmetics_json,
+         updated_at = NOW()`,
       [
         userId,
         safeClassId,
@@ -159,6 +173,7 @@ export async function saveGameState(
         p.hairStyle,
         p.hairColor,
         p.skinColor,
+        cosmeticsJson,
       ]
     );
   } catch (err) {

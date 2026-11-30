@@ -2,11 +2,16 @@ import {
   MAP_SIZE,
   TILE_H,
   TILE_W,
+  type BagStyle,
   type Direction,
+  type EyeStyle,
   type FloorType,
+  type GlassesStyle,
   type HairStyle,
+  type HeadAccessory,
   type PlayerRole,
   type SchoolMapData,
+  type ShoeStyle,
 } from './schoolMap';
 import {
   drawCharacterSprite,
@@ -25,6 +30,12 @@ export interface RenderPlayer {
   hairStyle?: HairStyle;
   hairColor: string;
   skinColor: string;
+  eyeStyle?: EyeStyle;
+  glasses?: GlassesStyle;
+  headAccessory?: HeadAccessory;
+  bagStyle?: BagStyle;
+  shoeStyle?: ShoeStyle;
+  accentColor?: string;
   wx: number;
   wy: number;
   renderWx: number;

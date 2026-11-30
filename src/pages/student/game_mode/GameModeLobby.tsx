@@ -44,14 +44,14 @@ export default function GameModeLobby() {
           NUSANTARA HIGH
         </h1>
         <p className="text-sm sm:text-base text-slate-400 tracking-widest uppercase">
-          Isometric School MMO
+          3D Isometric School MMO
         </p>
       </header>
 
       {/* Main content */}
       <main className="relative z-10 flex flex-col items-center gap-5 max-w-lg w-full px-6 pb-10">
         {/* Hero card */}
-        <div className="w-full rounded-2xl border border-slate-800 bg-slate-900/60 p-6 shadow-2xl backdrop-blur">
+        <div className="w-full rounded-2xl border border-slate-800 bg-slate-900/85 p-6 shadow-2xl">
           <div className="flex items-center gap-4">
             <div className="flex -space-x-2 shrink-0" aria-hidden>
               <span className="w-9 h-9 rounded-full bg-emerald-500/80 border-2 border-slate-900 flex items-center justify-center text-sm">🎓</span>
@@ -59,10 +59,9 @@ export default function GameModeLobby() {
               <span className="w-9 h-9 rounded-full bg-amber-400/80 border-2 border-slate-900 flex items-center justify-center text-sm">⭐</span>
             </div>
             <div>
-              <h2 className="text-lg font-bold text-slate-100">Selamat datang di sekolah!</h2>
+              <h2 className="text-lg font-bold text-slate-100">Selamat datang di sekolah 3D!</h2>
               <p className="text-xs text-slate-400 mt-0.5">
-                Jelajahi kampus isometrik, ngobrol dengan teman, ikuti bel sekolah,
-                jawab kuis untuk menambah XP &amp; uang saku — semua real-time.
+                Personalisasi karakter 3D isometrik dengan rambut/hijab, kacamata, tas, dan aksesori, lalu jelajahi kampus bersama teman secara real-time.
               </p>
             </div>
           </div>

@@ -445,6 +445,7 @@ export async function executeMockQuery(sqlText: string, params: any[] = []): Pro
       hair_style: String(params[8] || "short"),
       hair_color: String(params[9] || "#1e293b"),
       skin_color: String(params[10] || "#f6d198"),
+      cosmetics_json: params[11] != null ? String(params[11]) : null,
       updated_at: nowIso(),
     };
     const idx = store.game_nusantara_state.findIndex((g) => String(g.user_id) === userId);

@@ -8,7 +8,7 @@
  * escaped text) with hardcoded fake module data. Build 147 wires it to real,
  * role-scoped endpoints and registers the `/student/summary` route.
  */
-import { useEffect, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useState, type ReactNode } from "react";
 import { RefreshCw } from "lucide-react";
 import { useAuth } from "../../app/AuthContext";
 import { useI18n } from "../../i18n";
@@ -22,6 +22,8 @@ import {
   type AssignmentRow,
 } from "../../lib/api";
 import { Btn, Card, Notice } from "../../components/ui";
+import { SearchInput, TablePagination, ResultCount } from "../../components/DataTable";
+import { matchesSearch, useDataTable } from "../../hooks/useDataTable";
 
 const GRADE_COLORS: Record<string, string> = {
   A: "#059669",
@@ -53,6 +55,7 @@ export default function StudentSummaryPage() {
   const [assignments, setAssignments] = useState<AssignmentRow[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
+  const [search, setSearch] = useState("");
 
   const loadData = async () => {
     setLoading(true);
@@ -77,6 +80,43 @@ export default function StudentSummaryPage() {
     void loadData();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [studentId]);
+
+  const filteredExams = useMemo(
+    () =>
+      exams.filter((r) =>
+        matchesSearch(r, search, [(row) => row.title, (row) => row.subject_name]),
+      ),
+    [exams, search],
+  );
+
+  const filteredModules = useMemo(
+    () =>
+      modules.filter((m) =>
+        matchesSearch(m, search, [(row) => row.title, (row) => row.subject_name]),
+      ),
+    [modules, search],
+  );
+
+  const filteredAssignments = useMemo(
+    () =>
+      assignments.filter((a) =>
+        matchesSearch(a, search, [(row) => row.title, (row) => row.subject_name]),
+      ),
+    [assignments, search],
+  );
+
+  const examsTable = useDataTable<ExamResultsRow>(filteredExams, {
+    pageSize: 6,
+    pageSizeOptions: [6, 12, 24],
+  });
+  const modulesTable = useDataTable<LearningModuleRow>(filteredModules, {
+    pageSize: 6,
+    pageSizeOptions: [6, 12, 24],
+  });
+  const assignmentsTable = useDataTable<AssignmentRow>(filteredAssignments, {
+    pageSize: 6,
+    pageSizeOptions: [6, 12, 24],
+  });
 
   if (loading) {
     return (
@@ -104,14 +144,32 @@ export default function StudentSummaryPage() {
 
   return (
     <div className="space-y-4 sm:space-y-5">
-      <div className="flex items-center justify-between gap-3">
-        <h1 className="text-xl sm:text-2xl font-bold" style={{ color: C.base.text, fontFamily: "var(--font-serif)" }}>
-          {t("Ringkasan Nilai")}
-        </h1>
-        <Btn onClick={() => void loadData()} style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
-          <RefreshCw size={14} />
-          {t("Muat ulang")}
-        </Btn>
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <div>
+          <h1 className="text-xl sm:text-2xl font-bold" style={{ color: C.base.text, fontFamily: "var(--font-serif)" }}>
+            {t("Ringkasan Nilai")}
+          </h1>
+          <p className="text-xs sm:text-sm mt-0.5" style={{ color: C.base.textMuted }}>
+            {t("Rekap nilai ujian, progres membaca modul belajar, dan status pengumpulan tugas.")}
+          </p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <SearchInput
+            value={search}
+            onChange={(value) => {
+              setSearch(value);
+              examsTable.reset();
+              modulesTable.reset();
+              assignmentsTable.reset();
+            }}
+            placeholder={t("Cari ujian, modul, atau tugas…")}
+            width={250}
+          />
+          <Btn onClick={() => void loadData()} style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+            <RefreshCw size={14} />
+            {t("Muat ulang")}
+          </Btn>
+        </div>
       </div>
 
       <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
@@ -131,12 +189,12 @@ export default function StudentSummaryPage() {
       </div>
 
       <Card pad={false}>
-        <SectionHeader title={t("Hasil Ujian")} />
+        <SectionHeader title={t("Hasil Ujian")} count={filteredExams.length} />
         <div className="p-4 space-y-2.5">
-          {exams.length === 0 ? (
-            <Empty>{t("Belum ada hasil ujian")}</Empty>
+          {filteredExams.length === 0 ? (
+            <Empty>{search ? t("Tidak ada ujian yang cocok") : t("Belum ada hasil ujian")}</Empty>
           ) : (
-            exams.map((r) => {
+            examsTable.rows.map((r) => {
               const published = r.results_published !== false;
               const score = examScore(r);
               const grade = gradeFromScore(score);
@@ -183,15 +241,16 @@ export default function StudentSummaryPage() {
             })
           )}
         </div>
+        {filteredExams.length > 0 && <TablePagination {...examsTable.paginationProps} hideOnSinglePage />}
       </Card>
 
       <Card pad={false}>
-        <SectionHeader title={t("Progress Modul")} />
+        <SectionHeader title={t("Progress Modul")} count={filteredModules.length} />
         <div className="p-4 space-y-3">
-          {modules.length === 0 ? (
-            <Empty>{t("Belum ada modul")}</Empty>
+          {filteredModules.length === 0 ? (
+            <Empty>{search ? t("Tidak ada modul yang cocok") : t("Belum ada modul")}</Empty>
           ) : (
-            modules.map((m) => {
+            modulesTable.rows.map((m) => {
               const pct = Math.max(0, Math.min(100, Math.round(Number(m.max_scroll_percent) || 0)));
               const done = !!m.completed;
               const color = done ? C.ok.main : C.brand.main;
@@ -212,15 +271,16 @@ export default function StudentSummaryPage() {
             })
           )}
         </div>
+        {filteredModules.length > 0 && <TablePagination {...modulesTable.paginationProps} hideOnSinglePage />}
       </Card>
 
       <Card pad={false}>
-        <SectionHeader title={t("Status Tugas")} />
+        <SectionHeader title={t("Status Tugas")} count={filteredAssignments.length} />
         <div className="p-4 space-y-2.5">
-          {assignments.length === 0 ? (
-            <Empty>{t("Belum ada data tugas")}</Empty>
+          {filteredAssignments.length === 0 ? (
+            <Empty>{search ? t("Tidak ada tugas yang cocok") : t("Belum ada data tugas")}</Empty>
           ) : (
-            assignments.map((a) => {
+            assignmentsTable.rows.map((a) => {
               const status = a.submission_status ?? null;
               const label =
                 status === "graded" ? t("Sudah Dinilai") :
@@ -256,6 +316,7 @@ export default function StudentSummaryPage() {
             })
           )}
         </div>
+        {filteredAssignments.length > 0 && <TablePagination {...assignmentsTable.paginationProps} hideOnSinglePage />}
       </Card>
     </div>
   );
@@ -272,10 +333,11 @@ function Stat({ label, value, accent }: { label: string; value: string; accent?:
   );
 }
 
-function SectionHeader({ title }: { title: string }) {
+function SectionHeader({ title, count }: { title: string; count: number }) {
   return (
-    <div className="px-4 py-3.5 border-b" style={{ borderColor: C.base.borderLight }}>
+    <div className="px-4 py-3.5 border-b flex items-center justify-between gap-2" style={{ borderColor: C.base.borderLight }}>
       <h2 className="font-bold text-base sm:text-lg" style={{ color: C.base.text, fontFamily: "var(--font-serif)" }}>{title}</h2>
+      <ResultCount count={count} />
     </div>
   );
 }

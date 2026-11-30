@@ -9,7 +9,17 @@ import type {
   WorldEffect,
 } from './isoRenderer';
 import { soundFX } from './sound';
-import type { HairStyle, PlayerRole, PlayerState, SchoolPhase } from './schoolMap';
+import type {
+  BagStyle,
+  EyeStyle,
+  GlassesStyle,
+  HairStyle,
+  HeadAccessory,
+  PlayerRole,
+  PlayerState,
+  SchoolPhase,
+  ShoeStyle,
+} from './schoolMap';
 import type { CharacterConfig, ChatMessage, GameToast, HudStats, LobbyInfo } from './types';
 
 interface UseNusantaraSocketOptions {
@@ -49,6 +59,12 @@ function toRenderPlayer(p: PlayerState): RenderPlayer {
     hairStyle: p.hairStyle || 'short',
     hairColor: p.hairColor,
     skinColor: p.skinColor,
+    eyeStyle: p.eyeStyle || 'normal',
+    glasses: p.glasses || 'none',
+    headAccessory: p.headAccessory || 'none',
+    bagStyle: p.bagStyle || 'none',
+    shoeStyle: p.shoeStyle || 'sneakers',
+    accentColor: p.accentColor || '#0ea5e9',
     wx: p.wx,
     wy: p.wy,
     renderWx: p.wx,
@@ -142,6 +158,12 @@ export function useNusantaraSocket(opts: UseNusantaraSocketOptions) {
           hairStyle: me?.hairStyle ?? 'short',
           hairColor: me?.hairColor ?? '#1e293b',
           skinColor: me?.skinColor ?? '#f6d198',
+          eyeStyle: me?.eyeStyle ?? 'normal',
+          glasses: me?.glasses ?? 'none',
+          headAccessory: me?.headAccessory ?? 'none',
+          bagStyle: me?.bagStyle ?? 'none',
+          shoeStyle: me?.shoeStyle ?? 'sneakers',
+          accentColor: me?.accentColor ?? '#0ea5e9',
         };
 
         cur.onInitSuccess({
@@ -185,23 +207,33 @@ export function useNusantaraSocket(opts: UseNusantaraSocketOptions) {
         hairStyle: HairStyle;
         hairColor: string;
         skinColor: string;
+        eyeStyle?: EyeStyle;
+        glasses?: GlassesStyle;
+        headAccessory?: HeadAccessory;
+        bagStyle?: BagStyle;
+        shoeStyle?: ShoeStyle;
+        accentColor?: string;
       }) => {
         if (!isSameRoomEvent(data.room)) return;
         const cur = optsRef.current;
         const target = cur.playersRef.current[data.id];
+        const nextConfig: CharacterConfig = {
+          role: data.role,
+          hairStyle: data.hairStyle || 'short',
+          hairColor: data.hairColor,
+          skinColor: data.skinColor,
+          eyeStyle: data.eyeStyle || 'normal',
+          glasses: data.glasses || 'none',
+          headAccessory: data.headAccessory || 'none',
+          bagStyle: data.bagStyle || 'none',
+          shoeStyle: data.shoeStyle || 'sneakers',
+          accentColor: data.accentColor || '#0ea5e9',
+        };
         if (target) {
-          target.role = data.role;
-          target.hairStyle = data.hairStyle || 'short';
-          target.hairColor = data.hairColor;
-          target.skinColor = data.skinColor;
+          Object.assign(target, nextConfig);
         }
         if (data.id === cur.selfIdRef.current) {
-          cur.onSelfAppearanceChange?.({
-            role: data.role,
-            hairStyle: data.hairStyle || 'short',
-            hairColor: data.hairColor,
-            skinColor: data.skinColor,
-          });
+          cur.onSelfAppearanceChange?.(nextConfig);
         }
       }
     );

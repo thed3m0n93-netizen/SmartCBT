@@ -97,7 +97,7 @@ export const Gamepad: React.FC<GamepadProps> = ({ onDirection, onInteract, onJum
       {/* ── D-pad (kiri bawah) ── */}
       <div
         ref={baseRef}
-        className="fixed z-30 pointer-events-auto rounded-full bg-slate-900/55 border-2 border-slate-600/60 backdrop-blur-sm"
+        className="fixed z-30 pointer-events-auto rounded-full bg-slate-900/80 border-2 border-slate-600/70"
         style={{
           left: `calc(1rem + env(safe-area-inset-left))`,
           bottom: `calc(1.1rem + env(safe-area-inset-bottom))`,
