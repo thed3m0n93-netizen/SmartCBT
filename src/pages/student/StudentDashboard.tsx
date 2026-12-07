@@ -12,6 +12,7 @@ import {
   ClipboardList,
   Clock,
   Copy,
+  Download,
   FileText,
   FolderOpen,
   Gamepad2,
@@ -29,6 +30,7 @@ import { useAuth } from "../../app/AuthContext";
 import { useI18n } from "../../i18n";
 import { C, S, alpha } from "../../styles/tokens";
 import { Btn, Modal, Notice, controlStyle } from "../../components/ui";
+import StudentSummaryPdfModal from "../../components/StudentSummaryPdfModal";
 import PwaInstallBanner from "../../components/PwaInstallBanner";
 import NewsSlider from "../../components/NewsSlider";
 import {
@@ -73,6 +75,11 @@ import {
   type AssignmentRow,
   type RetakeRequestType,
 } from "../../lib/api";
+import {
+  buildStudentInfoFromSettings,
+  downloadStudentSummaryPdf,
+  type StudentSummaryExamItem,
+} from "../../lib/studentSummaryPdf";
 
 interface UpcomingExam {
   id: string;
@@ -197,7 +204,7 @@ function colorForSubject(name: string): string {
 }
 
 export default function StudentDashboard() {
-  const { t } = useI18n();
+  const { t, lang } = useI18n();
   const navigate = useNavigate();
   const { user, settings } = useAuth();
   const studentId = user?.id ?? "00000000-0000-0000-0000-000000000003";
@@ -206,6 +213,7 @@ export default function StudentDashboard() {
 
   const [upcoming, setUpcoming] = useState<UpcomingExam[]>([]);
   const [completed, setCompleted] = useState<CompletedExam[]>([]);
+  const [completedRaw, setCompletedRaw] = useState<any[]>([]);
   const [studentName, setStudentName] = useState(user?.name ?? t("Student"));
   const [className, setClassName] = useState("—");
   const [loading, setLoading] = useState(true);
@@ -247,6 +255,8 @@ export default function StudentDashboard() {
   const [retakeBusy, setRetakeBusy] = useState(false);
   const [retakeError, setRetakeError] = useState<string | null>(null);
   const [retakeNotice, setRetakeNotice] = useState<string | null>(null);
+  const [pdfPreviewOpen, setPdfPreviewOpen] = useState(false);
+  const [pdfNotice, setPdfNotice] = useState<string | null>(null);
 
   const filesTable = useDataTable(myFiles, {
     pageSize: 8,
@@ -256,6 +266,7 @@ export default function StudentDashboard() {
   const refreshDashboardLists = async () => {
     const data = await fetchStudentDashboard(studentId);
     setUpcoming((data.upcoming ?? []).map(mapUpcoming));
+    setCompletedRaw(data.completed ?? []);
     setCompleted((data.completed ?? []).map(mapCompleted));
     if (data.profile?.full_name) setStudentName(data.profile.full_name);
     if (data.profile?.class_name) {
@@ -280,6 +291,7 @@ export default function StudentDashboard() {
         setModules(modRows);
         setAssignments(asgRows);
         setUpcoming((data.upcoming ?? []).map(mapUpcoming));
+        setCompletedRaw(data.completed ?? []);
         setCompleted((data.completed ?? []).map(mapCompleted));
         if (data.profile?.full_name) setStudentName(data.profile.full_name);
         if (data.profile?.class_name) {
@@ -594,7 +606,7 @@ export default function StudentDashboard() {
           className="lg:col-span-7 cbt-card rounded-2xl p-4 sm:p-5 flex flex-col justify-center"
           style={{ background: C.base.surface, border: `1px solid ${C.base.border}`, boxShadow: S.card }}
         >
-          <div className="flex items-center gap-3 sm:gap-4">
+          <div className="flex flex-wrap items-center gap-3 sm:gap-4">
             <div className="relative shrink-0">
               {profile?.avatar_url ? (
                 <img
@@ -619,15 +631,69 @@ export default function StudentDashboard() {
               </div>
               <div className="text-xs mt-0.5 truncate" style={{ color: C.base.textFaint }}>{user?.institution}</div>
             </div>
-            <button
-              onClick={() => { setProfileEditing(true); setProfileName(profile?.full_name ?? studentName); setProfileMsg(null); }}
-              className="shrink-0 inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold transition-all hover:opacity-90 min-h-[40px] whitespace-nowrap"
-              style={{ background: C.brand.bg, color: C.brand.dark, border: `1px solid ${C.brand.borderSoft}` }}
-            >
-              <Pencil size={13} />
-              {t("Edit Profil")}
-            </button>
+            <div className="flex flex-wrap items-center gap-2 shrink-0">
+              <button
+                type="button"
+                onClick={() => {
+                  const pdfStudent = buildStudentInfoFromSettings(studentName, {
+                    studentNumber: profile?.student_number ?? null,
+                    className: className === "—" ? null : className,
+                    institution: user?.institution ?? null,
+                    settings,
+                  });
+                  const pdfExams: StudentSummaryExamItem[] = completedRaw.map((row: any, idx: number) => {
+                    const mapped = completed[idx];
+                    const published = row.results_published !== false && Number(row.results_published) !== 0;
+                    return {
+                      id: row.id,
+                      title: row.title || mapped?.title || "—",
+                      subjectName: row.subject_name || mapped?.subject || "Umum",
+                      dateIso: row.submitted_at ?? row.generated_at ?? row.start_time ?? null,
+                      score: published ? Math.round(Number(row.total_score) || 0) : 0,
+                      passingScore: Number(row.passing_score ?? 75),
+                      correctCount: published ? Math.round(Number(row.correct_count) || 0) : 0,
+                      wrongCount: published ? Math.round(Number(row.wrong_count) || 0) : 0,
+                      attemptNumber: Number(row.attempt_number || 1),
+                      resultsPublished: published,
+                      submitReason: row.submit_reason ?? null,
+                      retakeStatus: row.retake_status ?? null,
+                    };
+                  });
+                  const res = downloadStudentSummaryPdf({
+                    student: pdfStudent,
+                    exams: pdfExams,
+                    assignments,
+                    modules,
+                    lang,
+                  });
+                  setPdfNotice(
+                    t("Dokumen PDF ({pages} halaman) berhasil diunduh: {file}", {
+                      pages: res.pageCount,
+                      file: res.fileName,
+                    }),
+                  );
+                }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold transition-all hover:opacity-95 min-h-[40px] whitespace-nowrap shrink-0"
+                style={{ background: C.brand.main, color: "#FFFFFF", boxShadow: S.btnPrimary }}
+              >
+                <Download size={13} />
+                {t("Download PDF")}
+              </button>
+              <button
+                onClick={() => { setProfileEditing(true); setProfileName(profile?.full_name ?? studentName); setProfileMsg(null); }}
+                className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl text-xs font-semibold transition-all hover:opacity-90 min-h-[40px] whitespace-nowrap shrink-0"
+                style={{ background: C.brand.bg, color: C.brand.dark, border: `1px solid ${C.brand.borderSoft}` }}
+              >
+                <Pencil size={13} />
+                {t("Edit Profil")}
+              </button>
+            </div>
           </div>
+          {pdfNotice && (
+            <div className="mt-3">
+              <Notice type="ok">{pdfNotice}</Notice>
+            </div>
+          )}
           {profileMsg && !profileEditing && (
             <div
               className="mt-3 rounded-xl px-3 py-2 text-xs flex items-center gap-2"
@@ -1241,15 +1307,26 @@ export default function StudentDashboard() {
             <h2 className="font-bold text-base" style={{ color: C.base.text, fontFamily: "var(--font-serif)" }}>
               {t("Recent Results")}
             </h2>
-            <button
-              type="button"
-              onClick={() => navigate("/student/summary")}
-              className="inline-flex items-center gap-1 text-xs font-semibold hover:underline"
-              style={{ color: C.brand.main }}
-            >
-              {t("Ringkasan")}
-              <ArrowRight size={12} />
-            </button>
+            <div className="flex items-center gap-3">
+              <button
+                type="button"
+                onClick={() => setPdfPreviewOpen(true)}
+                className="inline-flex items-center gap-1 text-xs font-semibold hover:underline whitespace-nowrap"
+                style={{ color: C.brand.dark }}
+              >
+                <Download size={12} />
+                {t("PDF Nilai")}
+              </button>
+              <button
+                type="button"
+                onClick={() => navigate("/student/summary")}
+                className="inline-flex items-center gap-1 text-xs font-semibold hover:underline whitespace-nowrap"
+                style={{ color: C.brand.main }}
+              >
+                {t("Ringkasan")}
+                <ArrowRight size={12} />
+              </button>
+            </div>
           </div>
           {retakeNotice && <Notice type="ok">{retakeNotice}</Notice>}
           {completed.length === 0 && (
@@ -1624,6 +1701,44 @@ export default function StudentDashboard() {
           </div>
         </Modal>
       )}
+      <StudentSummaryPdfModal
+        open={pdfPreviewOpen}
+        onClose={() => setPdfPreviewOpen(false)}
+        student={buildStudentInfoFromSettings(studentName, {
+          studentNumber: profile?.student_number ?? null,
+          className: className === "—" ? null : className,
+          institution: user?.institution ?? null,
+          settings,
+        })}
+        exams={completedRaw.map((row: any, idx: number) => {
+          const mapped = completed[idx];
+          const published = row.results_published !== false && Number(row.results_published) !== 0;
+          return {
+            id: row.id,
+            title: row.title || mapped?.title || "—",
+            subjectName: row.subject_name || mapped?.subject || "Umum",
+            dateIso: row.submitted_at ?? row.generated_at ?? row.start_time ?? null,
+            score: published ? Math.round(Number(row.total_score) || 0) : 0,
+            passingScore: Number(row.passing_score ?? 75),
+            correctCount: published ? Math.round(Number(row.correct_count) || 0) : 0,
+            wrongCount: published ? Math.round(Number(row.wrong_count) || 0) : 0,
+            attemptNumber: Number(row.attempt_number || 1),
+            resultsPublished: published,
+            submitReason: row.submit_reason ?? null,
+            retakeStatus: row.retake_status ?? null,
+          };
+        })}
+        assignments={assignments}
+        modules={modules}
+        onDownloaded={(res) => {
+          setPdfNotice(
+            t("Dokumen PDF ({pages} halaman) berhasil diunduh: {file}", {
+              pages: res.pageCount,
+              file: res.fileName,
+            }),
+          );
+        }}
+      />
     </div>
   );
 }

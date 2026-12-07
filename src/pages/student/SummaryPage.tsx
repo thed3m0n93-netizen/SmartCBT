@@ -9,7 +9,7 @@
  * role-scoped endpoints and registers the `/student/summary` route.
  */
 import { useEffect, useMemo, useState, type ReactNode } from "react";
-import { RefreshCw, RotateCcw } from "lucide-react";
+import { Download, Eye, RefreshCw, RotateCcw } from "lucide-react";
 import { useAuth } from "../../app/AuthContext";
 import { useI18n } from "../../i18n";
 import { C, S } from "../../styles/tokens";
@@ -22,7 +22,14 @@ import {
   type LearningModuleRow,
   type AssignmentRow,
   type RetakeRequestType,
+  type StudentProfileData,
 } from "../../lib/api";
+import {
+  buildStudentInfoFromSettings,
+  downloadStudentSummaryPdf,
+  mapExamResultsRowForPdf,
+} from "../../lib/studentSummaryPdf";
+import StudentSummaryPdfModal from "../../components/StudentSummaryPdfModal";
 import { Btn, Card, Modal, Notice, controlStyle } from "../../components/ui";
 import { SearchInput, TablePagination, ResultCount } from "../../components/DataTable";
 import { matchesSearch, useDataTable } from "../../hooks/useDataTable";
@@ -48,10 +55,11 @@ function examScore(row: ExamResultsRow): number {
 }
 
 export default function StudentSummaryPage() {
-  const { t } = useI18n();
-  const { user } = useAuth();
+  const { t, lang } = useI18n();
+  const { user, settings } = useAuth();
   const studentId = user?.id ?? "";
 
+  const [profile, setProfile] = useState<StudentProfileData | null>(null);
   const [exams, setExams] = useState<ExamResultsRow[]>([]);
   const [modules, setModules] = useState<LearningModuleRow[]>([]);
   const [assignments, setAssignments] = useState<AssignmentRow[]>([]);
@@ -64,6 +72,8 @@ export default function StudentSummaryPage() {
   const [retakeBusy, setRetakeBusy] = useState(false);
   const [retakeError, setRetakeError] = useState<string | null>(null);
   const [retakeNotice, setRetakeNotice] = useState<string | null>(null);
+  const [pdfPreviewOpen, setPdfPreviewOpen] = useState(false);
+  const [pdfNotice, setPdfNotice] = useState<string | null>(null);
 
   const loadData = async () => {
     setLoading(true);
@@ -74,6 +84,7 @@ export default function StudentSummaryPage() {
         fetchLearningModules(),
         fetchAssignments(),
       ]);
+      setProfile(dash.profile ?? null);
       setExams(dash.completed ?? []);
       setModules(mods ?? []);
       setAssignments(asg ?? []);
@@ -125,6 +136,40 @@ export default function StudentSummaryPage() {
     pageSize: 6,
     pageSizeOptions: [6, 12, 24],
   });
+
+  const pdfStudent = useMemo(() => {
+    const gl = String(profile?.grade_level ?? "").trim();
+    const cn = String(profile?.class_name ?? "").trim();
+    const formattedClass = cn
+      ? gl && !cn.toUpperCase().startsWith(gl.toUpperCase())
+        ? `${gl} ${cn}`
+        : cn
+      : null;
+    return buildStudentInfoFromSettings(profile?.full_name || user?.name || t("Student"), {
+      studentNumber: profile?.student_number ?? null,
+      className: formattedClass,
+      institution: user?.institution ?? null,
+      settings,
+    });
+  }, [profile, user?.name, user?.institution, settings, t]);
+
+  const pdfExams = useMemo(() => exams.map(mapExamResultsRowForPdf), [exams]);
+
+  const handleDownloadPdf = () => {
+    const res = downloadStudentSummaryPdf({
+      student: pdfStudent,
+      exams: pdfExams,
+      assignments,
+      modules,
+      lang,
+    });
+    setPdfNotice(
+      t("Dokumen PDF ({pages} halaman) berhasil diunduh: {file}", {
+        pages: res.pageCount,
+        file: res.fileName,
+      }),
+    );
+  };
 
   const openRetakeModal = (row: ExamResultsRow) => {
     const autoSubmitted =
@@ -201,7 +246,7 @@ export default function StudentSummaryPage() {
             {t("Rekap nilai ujian, progres membaca modul belajar, dan status pengumpulan tugas.")}
           </p>
         </div>
-        <div className="flex flex-wrap items-center gap-2.5">
+        <div className="flex flex-wrap items-center gap-2">
           <SearchInput
             value={search}
             onChange={(value) => {
@@ -211,15 +256,24 @@ export default function StudentSummaryPage() {
               assignmentsTable.reset();
             }}
             placeholder={t("Cari ujian, modul, atau tugas…")}
-            width={250}
+            width={230}
           />
-          <Btn onClick={() => void loadData()} style={{ display: "inline-flex", alignItems: "center", gap: 6 }}>
+          <Btn onClick={() => setPdfPreviewOpen(true)} className="whitespace-nowrap shrink-0">
+            <Eye size={14} />
+            {t("Pratinjau PDF")}
+          </Btn>
+          <Btn variant="primary" onClick={handleDownloadPdf} className="whitespace-nowrap shrink-0">
+            <Download size={14} />
+            {t("Download PDF")}
+          </Btn>
+          <Btn onClick={() => void loadData()} className="whitespace-nowrap shrink-0">
             <RefreshCw size={14} />
             {t("Muat ulang")}
           </Btn>
         </div>
       </div>
 
+      {pdfNotice && <Notice type="ok">{pdfNotice}</Notice>}
       {retakeNotice && <Notice type="ok">{retakeNotice}</Notice>}
 
       <div className="grid grid-cols-2 sm:grid-cols-3 gap-3">
@@ -472,6 +526,23 @@ export default function StudentSummaryPage() {
           </div>
         </Modal>
       )}
+
+      <StudentSummaryPdfModal
+        open={pdfPreviewOpen}
+        onClose={() => setPdfPreviewOpen(false)}
+        student={pdfStudent}
+        exams={pdfExams}
+        assignments={assignments}
+        modules={modules}
+        onDownloaded={(res) => {
+          setPdfNotice(
+            t("Dokumen PDF ({pages} halaman) berhasil diunduh: {file}", {
+              pages: res.pageCount,
+              file: res.fileName,
+            }),
+          );
+        }}
+      />
     </div>
   );
 }

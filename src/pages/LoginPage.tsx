@@ -4,6 +4,7 @@ import { Link, useNavigate } from "react-router";
 import { useAuth } from "../app/AuthContext";
 import { useI18n } from "../i18n";
 import { C, S } from "../styles/tokens";
+import { APP_VERSION } from "../lib/appMeta";
 import LanguageSwitcher from "../components/LanguageSwitcher";
 import ThemeToggle from "../components/ThemeToggle";
 import PWAInstallButton from "../components/PWAInstallButton";
@@ -389,7 +390,7 @@ export default function LoginPage() {
         </div>
 
         <div className="text-center text-xs py-2" style={{ color: C.base.textFaint }}>
-          {schoolName} · SmartCBT v2.4.1 · 2026
+          {schoolName} · SmartCBT v{APP_VERSION} · 2026
         </div>
       </div>
     </div>

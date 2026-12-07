@@ -27,6 +27,7 @@ import {
 } from "lucide-react";
 import { useAuth, type Role } from "../app/AuthContext";
 import { useI18n } from "../i18n";
+import { APP_VERSION, APP_WATERMARK } from "../lib/appMeta";
 
 interface NavItem {
   path: string;
@@ -357,6 +358,31 @@ export default function Sidebar({
             </button>
           )}
         </div>
+
+        {!isSidebarCollapsed ? (
+          <div
+            className="mt-2.5 pt-2 border-t space-y-0.5"
+            style={{ borderColor: "rgba(148, 163, 184, 0.1)" }}
+          >
+            <div className="text-[11px] font-medium tabular-nums" style={{ color: "#94A3B8" }}>
+              Versi {APP_VERSION}
+            </div>
+            <div
+              className="text-[10px] tracking-wide leading-snug"
+              style={{ color: "#7C8FA6" }}
+            >
+              {APP_WATERMARK}
+            </div>
+          </div>
+        ) : (
+          <div
+            className="mt-2 text-center text-[10px] font-medium tabular-nums"
+            style={{ color: "#7C8FA6" }}
+            title={`Versi ${APP_VERSION} · ${APP_WATERMARK}`}
+          >
+            v{APP_VERSION}
+          </div>
+        )}
       </div>
 
       {/* Role tag */}

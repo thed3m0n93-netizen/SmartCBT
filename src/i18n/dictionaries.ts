@@ -1966,6 +1966,41 @@ const id: Dictionary = {
   "Update gagal": "Update failed",
   "Database tidak terjangkau. Simpan konfigurasi koneksi terlebih dahulu di panel konfigurasi.":
     "Database is unreachable. Save the connection configuration in the config panel first.",
+
+  // ── Student 3-Page Summary PDF Export ────────────────────────────────────
+  "Pratinjau PDF": "PDF Preview",
+  "Download PDF": "Download PDF",
+  "PDF Nilai": "Grades PDF",
+  "Pratinjau Ringkasan Nilai (3 Halaman PDF)": "Grade Summary Preview (3 PDF Pages)",
+  "Dokumen PDF ({pages} halaman) berhasil diunduh: {file}":
+    "PDF report ({pages} pages) downloaded: {file}",
+  "Halaman 1 · Tugas": "Page 1 · Assignments",
+  "Halaman 2 · Ujian": "Page 2 · Exams",
+  "Halaman 3 · Modul Belajar": "Page 3 · Learning Modules",
+  "1. Ringkasan Nilai & Status Tugas": "1. Assignment Grades & Status Summary",
+  "2. Ringkasan Nilai Ujian": "2. Exam Results Summary",
+  "3. Ringkasan Progres Modul Belajar": "3. Learning Modules Progress Summary",
+  "Rekap daftar tugas kelas, tenggat pengumpulan, status pengerjaan, dan nilai dari guru.":
+    "Summary of classroom assignments, due dates, submission status, and teacher scores.",
+  "Rekap hasil ujian CBT yang telah diselesaikan beserta KKM, predikat, dan status kelulusan.":
+    "Summary of completed CBT exams, passing thresholds (KKM), grades, and status.",
+  "Rekap keterbacaan materi ajar, estimasi durasi belajar, dan status penyelesaian modul.":
+    "Summary of module reading progress, estimated duration, and completion status.",
+  "Terkumpul / Dinilai": "Submitted / Graded",
+  "Belum Selesai": "Pending",
+  "Rata-rata Nilai Tugas": "Average Assignment Score",
+  "Total Modul": "Total Modules",
+  "Sedang Dibaca": "In Progress",
+  "Belum Dibuka": "Not Started",
+  "Rata-rata Progres": "Average Progress",
+  "Judul Tugas": "Assignment Title",
+  "Judul Modul": "Module Title",
+  "Estimasi": "Est. Time",
+  "Progres": "Progress",
+  "Nama Ujian": "Exam Title",
+  "Tanggal": "Date",
+  "Menunggu Rilis": "Withheld",
+  "Tenggat": "Due Date",
 }
 
 export const dictionaries: Record<Lang, Dictionary> = { id, en }
