@@ -3,7 +3,7 @@ import { query, queryOne, addRoute, json } from "./utils.js";
 import { recomputeExamResults } from "./results.js";
 import { verifyExamToken } from "./tokens.js";
 import { scoreQuestion } from "./scoring.js";
-import { ensureColumn, ensureResultsPublishedColumn } from "./schema.js";
+import { ensureColumn, ensureResultsPublishedColumn, ensureRetakeSchema } from "./schema.js";
 import {
   SESSION_GRACE_SECONDS,
   isSessionExpired,
@@ -78,7 +78,7 @@ addRoute("POST", /^\/api\/answers$/, async (req, res, body) => {
 
   // Session must exist and still be in progress (no answering after submit).
   const session = await queryOne(
-    `SELECT ss.status, ss.seb_verified_at, ss.started_at, ss.extra_time_minutes,
+    `SELECT ss.status, ss.exam_id, ss.seb_verified_at, ss.started_at, ss.extra_time_minutes,
             ss.student_id,
             e.bank_id, e.duration_minutes,
             e.seb_required, e.seb_config_hash
@@ -112,14 +112,22 @@ addRoute("POST", /^\/api\/answers$/, async (req, res, body) => {
   // immediately sees their real result instead of a stuck exam screen.
   const expiresAt = sessionExpiresAtIso(session);
   if (isSessionExpired(session)) {
+    await ensureRetakeSchema();
     await query(
       `UPDATE student_sessions
           SET status = 'completed',
-              submitted_at = COALESCE(submitted_at, NOW())
+              submitted_at = COALESCE(submitted_at, NOW()),
+              submit_reason = COALESCE(submit_reason, 'time_up')
         WHERE id = $1
           AND status IN ('not_started', 'in_progress', 'flagged', 'disrupted')`,
       [sessionId]
     );
+    await query(
+      `UPDATE exam_retake_requests
+          SET status = 'completed', completed_at = NOW(), updated_at = NOW()
+        WHERE exam_id = $1 AND student_id = $2 AND status = 'approved'`,
+      [session.exam_id, session.student_id]
+    ).catch(() => {});
     try {
       await recomputeExamResults(sessionId);
     } catch (err) {
@@ -392,12 +400,24 @@ addRoute("POST", /^\/api\/sessions\/submit$/, async (_req, res, body) => {
   if (!ownsSessionRow(caller, session)) {
     return json(res, NOT_OWNER.payload, NOT_OWNER.status);
   }
+  await ensureRetakeSchema();
+  const rawReason = String(body?.submitReason ?? "").trim().toLowerCase();
+  const submitReason =
+    rawReason === "time_up" || rawReason === "anticheat" || rawReason === "manual"
+      ? rawReason
+      : "manual";
   await query(
     `UPDATE student_sessions
-       SET status = 'completed', submitted_at = NOW()
+       SET status = 'completed', submitted_at = NOW(), submit_reason = $2
      WHERE id = $1 AND status IN ('not_started', 'in_progress', 'flagged', 'disrupted')`,
-    [sessionId]
+    [sessionId, submitReason]
   );
+  await query(
+    `UPDATE exam_retake_requests
+        SET status = 'completed', completed_at = NOW(), updated_at = NOW()
+      WHERE exam_id = $1 AND student_id = $2 AND status = 'approved'`,
+    [session.exam_id, session.student_id]
+  ).catch(() => {});
   // Generate exam_results summary for the session
   if (session) {
     await recomputeExamResults(sessionId);
@@ -405,6 +425,7 @@ addRoute("POST", /^\/api\/sessions\/submit$/, async (_req, res, body) => {
   json(res, {
     success: true,
     session,
+    submitReason,
     expiresAt: sessionExpiresAtIso(session ?? {}),
     expiredAtSubmit: session ? isSessionExpired(session) : false,
   });

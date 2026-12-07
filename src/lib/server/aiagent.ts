@@ -217,7 +217,7 @@ export async function callProvider(
     throw new Error(aiProviderRequiresKeyError(descriptor.id));
   }
 
-  const system = `You are a SmartCBT question author. Return ONLY a valid JSON object with a top-level field "questions". Each question must have fields: type, content, difficulty, points, options, answer, explanation, topic, and formula_latex. Use JSON schema only. Use type values: single, multiple, truefalse, matching, essay. For single/multiple choices use exactly five options as an array of {key,text} using keys A, B, C, D, E in order; never generate fewer or more than five choices. For truefalse use options null, answer array keys ["true"] or ["false"]; for matching use options as {left:[{id,text}],right:[{id,text}]} and answer as {pairs:[{left_id,right_id}]}; for essay use options null and answer null.`;
+  const system = `You are a SmartCBT question author. Return ONLY a valid RFC 8259 JSON object with a top-level field "questions" (no markdown code fences, no comments, no trailing commas). Escape all backslashes inside JSON strings (e.g. write \\\\frac instead of \\frac for LaTeX). Each question must have fields: type, content, difficulty, points, options, answer, explanation, topic, and formula_latex. Use type values: single, multiple, truefalse, matching, essay. For single/multiple choices use five options as an array of {key,text} using keys A, B, C, D, E in order. For truefalse use options null, answer array keys ["true"] or ["false"]; for matching use options as {left:[{id,text}],right:[{id,text}]} and answer as {pairs:[{left_id,right_id}]}; for essay use options null and answer null.`;
 
   if (protocol === "gemini") {
     const ai = new GoogleGenAI({
@@ -254,8 +254,8 @@ export async function callProvider(
     } catch (err: any) {
       const msg = extractReadableAiError(err, "");
       // Some Gemini/Gemma models or proxies pass `/api/ai/test` (no config)
-      // but reject `responseMimeType` or `systemInstruction` with 400 / INVALID_ARGUMENT.
-      if (!/400|invalid_argument|responsemimetype|json|systeminstruction|developer instruction|not supported|unsupported/i.test(msg)) {
+      // but reject `responseMimeType` or `systemInstruction` or return empty/400.
+      if (/401|403|api[_ ]?key|unauthorized|permission|timeout/i.test(msg)) {
         throw new Error(msg || "Google Gemini AI generation failed");
       }
     }
@@ -418,6 +418,16 @@ export async function callProvider(
         ultraMinimal.temperature = 0.6;
       }
       ({ resp, data } = await sendOpenAi(ultraMinimal));
+
+      // Retry 3: Absolute bare payload matching `/api/ai/test` when a model
+      // rejects any combination of temperature / max_tokens / max_completion_tokens.
+      if (!resp.ok && (resp.status === 400 || resp.status === 422)) {
+        ({ resp, data } = await sendOpenAi({
+          model: finalModel,
+          stream: false,
+          messages: [{ role: "user", content: `${system}\n\n${prompt}` }],
+        }));
+      }
     }
   }
 
@@ -429,16 +439,17 @@ export async function callProvider(
   }
 
   let content = extractOpenAiMessageText(data);
+  const strippedVisible = content.replace(/<think(?:ing)?\b[^>]*>[\s\S]*?<\/think(?:ing)?>/gi, "").trim();
 
-  // If a reasoning model burned all tokens in reasoning with empty visible content,
-  // retry once without `reasoning_effort` so it outputs the JSON payload directly.
-  if (!content.trim() && body.reasoning_effort !== undefined) {
+  // If a reasoning model burned all tokens in reasoning with empty visible content
+  // (or emitted only <think> tags without JSON), retry once with a minimal payload.
+  if (!strippedVisible) {
     const noReasoningBody: Record<string, unknown> = {
       model: finalModel,
-      temperature: 0.6,
-      max_tokens: 8192,
+      temperature: 0.5,
+      max_tokens: 4096,
       stream: false,
-      messages: body.messages,
+      messages: [{ role: "user", content: `${system}\n\n${prompt}` }],
     };
     const retry = await sendOpenAi(noReasoningBody);
     if (retry.resp.ok) {
@@ -466,6 +477,21 @@ function normalizeSourceRef(raw: unknown): string | null {
   return labels.length ? JSON.stringify(labels) : null;
 }
 
+function normalizeOptionLetterKey(rawKey: unknown, fallbackIndex: number): string | null {
+  const letters = OPTION_LETTERS;
+  const cleaned = String(rawKey ?? "")
+    .trim()
+    .toUpperCase()
+    .replace(/^(?:OPTION|OPSI|PILIHAN|CHOICE|KEY|HURUF)[_:\-\s]*/i, "")
+    .replace(/[.):\]\s]+$/g, "");
+  if (letters.includes(cleaned)) return cleaned;
+  if (/^[1-8]$/.test(cleaned)) {
+    const idx = Number(cleaned) - 1;
+    if (idx >= 0 && idx < letters.length) return letters[idx];
+  }
+  return letters[fallbackIndex] ?? null;
+}
+
 function normalizeChoiceList(rawOptions: unknown): Array<{ key: string; text: string }> {
   const letters = OPTION_LETTERS;
   const rawList: unknown =
@@ -489,20 +515,33 @@ function normalizeChoiceList(rawOptions: unknown): Array<{ key: string; text: st
         if (text) parsed.push({ key, text });
       } else if (item && typeof item === "object") {
         const obj = item as Record<string, unknown>;
-        const rawKey = String(obj.key ?? obj.label ?? obj.id ?? obj.option ?? letters[parsed.length]).trim().toUpperCase();
-        const key = letters.includes(rawKey) ? rawKey : letters[parsed.length];
-        const text = String(obj.text ?? obj.value ?? obj.content ?? obj.label_text ?? obj.description ?? "").trim();
-        if (text) parsed.push({ key, text });
+        const explicitText = obj.text ?? obj.value ?? obj.content ?? obj.label_text ?? obj.description ?? obj.answer ?? obj.option_text;
+        if (explicitText !== undefined && explicitText !== null && String(explicitText).trim()) {
+          const rawKey = obj.key ?? obj.label ?? obj.id ?? obj.option;
+          const key = normalizeOptionLetterKey(rawKey, parsed.length) ?? letters[parsed.length];
+          parsed.push({ key, text: String(explicitText).trim() });
+        } else {
+          // Handle [{ "A": "Option text" }] or [{ "optionA": "Option text" }] format
+          for (const [k, v] of Object.entries(obj)) {
+            if (typeof v !== "string" && typeof v !== "number") continue;
+            const kNorm = normalizeOptionLetterKey(k, -1);
+            const text = String(v).trim();
+            if (kNorm && text && letters.includes(kNorm)) {
+              parsed.push({ key: kNorm, text });
+              break;
+            }
+          }
+        }
       }
     }
   } else if (rawList && typeof rawList === "object") {
     const entries = Object.entries(rawList as Record<string, unknown>);
     for (const [k, v] of entries) {
-      const key = k.trim().toUpperCase();
-      if (!letters.includes(key)) continue;
+      const key = normalizeOptionLetterKey(k, -1);
+      if (!key || !letters.includes(key)) continue;
       const text =
-        typeof v === "string"
-          ? v.trim()
+        typeof v === "string" || typeof v === "number"
+          ? String(v).trim()
           : v && typeof v === "object"
             ? String((v as any).text ?? (v as any).value ?? (v as any).content ?? "").trim()
             : "";
@@ -545,31 +584,49 @@ function extractAnswerTokens(rawAns: unknown): string[] {
   return [s];
 }
 
+function cleanTextForCompare(s: string): string {
+  return s
+    .trim()
+    .replace(/^[`*"']+|[`*"']+$/g, "")
+    .replace(/^[A-Ha-h][.):\]]\s+/, "")
+    .replace(/\s+/g, " ")
+    .toLowerCase();
+}
+
 function mapAnswerTokenToOptionKey(token: string, choices: Array<{ key: string; text: string }>): string | null {
   const validKeys = new Set(choices.map((c) => c.key));
-  const clean = token.trim();
+  const clean = token.trim().replace(/^[`*"']+|[`*"']+$/g, "").trim();
   if (!clean) return null;
   const upper = clean.toUpperCase();
   if (validKeys.has(upper)) return upper;
 
   // Match patterns like "A. text", "A) text", "Option A", "Pilihan B", "Jawaban: C"
-  const prefixMatch = clean.match(/^(?:option|opsi|pilihan|jawaban|key|huruf)?\s*[:\-]?\s*([A-Ha-h])(?:[.):\]]\s*.*)?$/i);
+  const prefixMatch = clean.match(/^(?:option|opsi|pilihan|jawaban|correct|key|huruf)?\s*[:\-]?\s*([A-Ha-h])(?:[.):\]\-\s]+.*)?$/i);
   if (prefixMatch && validKeys.has(prefixMatch[1].toUpperCase())) {
     return prefixMatch[1].toUpperCase();
   }
 
-  // Numeric index (0 -> A, 1 -> B, ...)
+  // Numeric index (0 -> A, 1 -> B, ...; if num == choices.length assume 1-based last choice)
   if (/^\d+$/.test(clean)) {
     const num = Number(clean);
     if (num >= 0 && num < choices.length) {
       return choices[num].key;
     }
+    if (num === choices.length && choices.length > 0) {
+      return choices[choices.length - 1].key;
+    }
   }
 
-  // Exact text match against option text
+  // Exact or punctuation/whitespace-normalized text match against option text
   const lower = clean.toLowerCase();
-  const textMatch = choices.find((c) => c.text.toLowerCase() === lower);
-  if (textMatch) return textMatch.key;
+  const exactMatch = choices.find((c) => c.text.toLowerCase() === lower);
+  if (exactMatch) return exactMatch.key;
+
+  const normalizedTok = cleanTextForCompare(clean);
+  if (normalizedTok) {
+    const normMatch = choices.find((c) => cleanTextForCompare(c.text) === normalizedTok);
+    if (normMatch) return normMatch.key;
+  }
 
   return null;
 }
@@ -577,11 +634,41 @@ function mapAnswerTokenToOptionKey(token: string, choices: Array<{ key: string; 
 function normalizeTrueFalseToken(rawAns: unknown): "true" | "false" | null {
   const tokens = extractAnswerTokens(rawAns);
   for (const t of tokens) {
-    const v = t.trim().toLowerCase();
+    const v = t.trim().replace(/^[`*"']+|[`*"']+$/g, "").toLowerCase();
     if (["true", "t", "benar", "b", "ya", "yes", "1"].includes(v)) return "true";
     if (["false", "f", "salah", "s", "tidak", "no", "0"].includes(v)) return "false";
   }
   return null;
+}
+
+function resolveMatchingId(
+  rawId: unknown,
+  items: Array<{ id: string; text: string }>,
+  prefix: "L" | "R"
+): string {
+  const clean = String(rawId ?? "").trim();
+  if (!clean) return "";
+  if (items.some((item) => item.id === clean)) return clean;
+
+  const upper = clean.toUpperCase();
+  const ci = items.find((item) => item.id.toUpperCase() === upper);
+  if (ci) return ci.id;
+
+  // Handle 1-based index like "1" -> L1/R1
+  if (/^\d+$/.test(clean)) {
+    const idx = Number(clean) - 1;
+    if (idx >= 0 && idx < items.length) return items[idx].id;
+    const byPref = items.find((item) => item.id.toUpperCase() === `${prefix}${clean}`);
+    if (byPref) return byPref.id;
+  }
+
+  // Handle text match
+  const norm = cleanTextForCompare(clean);
+  if (norm) {
+    const byText = items.find((item) => cleanTextForCompare(item.text) === norm);
+    if (byText) return byText.id;
+  }
+  return clean;
 }
 
 function normalizeGeneratedQuestion(raw: AiQuestion, idx: number): ParsedQuestion {
@@ -689,10 +776,13 @@ function normalizeGeneratedQuestion(raw: AiQuestion, idx: number): ParsedQuestio
       ? pairSource
           .map((p: any) =>
             Array.isArray(p)
-              ? { left_id: String(p[0] ?? "").trim(), right_id: String(p[1] ?? "").trim() }
+              ? {
+                  left_id: resolveMatchingId(p[0], left, "L"),
+                  right_id: resolveMatchingId(p[1], right, "R"),
+                }
               : {
-                  left_id: String(p?.left_id ?? p?.left ?? "").trim(),
-                  right_id: String(p?.right_id ?? p?.right ?? "").trim(),
+                  left_id: resolveMatchingId(p?.left_id ?? p?.left, left, "L"),
+                  right_id: resolveMatchingId(p?.right_id ?? p?.right, right, "R"),
                 }
           )
           .filter((p) => p.left_id && p.right_id)
@@ -706,17 +796,38 @@ function normalizeGeneratedQuestion(raw: AiQuestion, idx: number): ParsedQuestio
   return q;
 }
 
-function extractQuestionsFromParsedObject(payload: any): AiQuestion[] {
-  if (!payload) return [];
+const QUESTION_ARRAY_KEYS = [
+  "questions",
+  "items",
+  "data",
+  "quiz",
+  "soal",
+  "soal_soal",
+  "daftar_soal",
+  "bank_soal",
+  "question_list",
+  "results",
+  "result",
+];
+
+function extractQuestionsFromParsedObject(payload: any, depth = 0): AiQuestion[] {
+  if (!payload || depth > 2) return [];
   if (Array.isArray(payload)) return payload;
   if (typeof payload === "object") {
-    for (const key of ["questions", "items", "data", "quiz", "soal", "results", "result"]) {
+    for (const key of QUESTION_ARRAY_KEYS) {
       if (Array.isArray(payload[key])) return payload[key];
+    }
+    for (const key of QUESTION_ARRAY_KEYS) {
+      if (payload[key] && typeof payload[key] === "object") {
+        const nested = extractQuestionsFromParsedObject(payload[key], depth + 1);
+        if (nested.length > 0) return nested;
+      }
     }
     if (
       typeof payload.content === "string" ||
       typeof payload.question === "string" ||
-      typeof payload.soal === "string"
+      typeof payload.soal === "string" ||
+      typeof payload.pertanyaan === "string"
     ) {
       return [payload];
     }
@@ -725,11 +836,140 @@ function extractQuestionsFromParsedObject(payload: any): AiQuestion[] {
 }
 
 /**
+ * Repair common LLM JSON defects while preserving valid JSON escapes:
+ * 1) Double single backslashes from unescaped LaTeX math (e.g. `\sqrt`, `\frac`, `\theta`, `\alpha`).
+ * 2) Escape raw control characters inside strings (literal newline/tab).
+ * 3) Strip JS line/block comments and trailing commas outside strings.
+ */
+function repairLlmJson(raw: string): string {
+  // Pass 1: fix strings & strip comments outside strings
+  let pass1 = "";
+  let inString = false;
+  let i = 0;
+
+  while (i < raw.length) {
+    const ch = raw[i];
+    if (!inString) {
+      if (ch === "/" && raw[i + 1] === "/") {
+        const nl = raw.indexOf("\n", i + 2);
+        if (nl === -1) break;
+        i = nl;
+        continue;
+      }
+      if (ch === "/" && raw[i + 1] === "*") {
+        const end = raw.indexOf("*/", i + 2);
+        if (end === -1) break;
+        i = end + 2;
+        continue;
+      }
+      if (ch === "\"") inString = true;
+      pass1 += ch;
+      i++;
+      continue;
+    }
+
+    // Inside string literal
+    if (ch === "\"") {
+      inString = false;
+      pass1 += ch;
+      i++;
+      continue;
+    }
+    if (ch === "\n") {
+      pass1 += "\\n";
+      i++;
+      continue;
+    }
+    if (ch === "\r") {
+      pass1 += "\\r";
+      i++;
+      continue;
+    }
+    if (ch === "\t") {
+      pass1 += "\\t";
+      i++;
+      continue;
+    }
+    if (ch === "\\") {
+      const next = raw[i + 1];
+      if (!next) {
+        pass1 += "\\\\";
+        i++;
+        continue;
+      }
+      if (next === "\"" || next === "\\" || next === "/") {
+        pass1 += "\\" + next;
+        i += 2;
+        continue;
+      }
+      if (next === "u" && /^[0-9a-fA-F]{4}/.test(raw.slice(i + 2, i + 6))) {
+        pass1 += raw.slice(i, i + 6);
+        i += 6;
+        continue;
+      }
+      const rest = raw.slice(i + 1);
+      const isLikelyLatexControlEscape =
+        (next === "f" && /^(?:rac|orall)\b/.test(rest)) ||
+        (next === "t" && /^(?:heta|imes|an|ext|au|o\b|riangle|ilde)/.test(rest)) ||
+        (next === "b" && /^(?:eta|inom|ar|ig|egin|matrix|old)/.test(rest)) ||
+        (next === "r" && /^(?:ight|ho)/.test(rest)) ||
+        (next === "n" && /^(?:eq|abla|ot|u\b|atural)/.test(rest));
+
+      if (!isLikelyLatexControlEscape && (next === "b" || next === "f" || next === "n" || next === "r" || next === "t")) {
+        pass1 += "\\" + next;
+        i += 2;
+        continue;
+      }
+      // Escape unescaped backslash (e.g. \sqrt, \alpha, \frac, \theta, \pi, \cdot, \%)
+      pass1 += "\\\\";
+      i++;
+      continue;
+    }
+
+    pass1 += ch;
+    i++;
+  }
+
+  // Pass 2: remove trailing commas before `}` or `]` outside strings
+  let out = "";
+  inString = false;
+  let escapeNext = false;
+  for (let j = 0; j < pass1.length; j++) {
+    const ch = pass1[j];
+    if (escapeNext) {
+      out += ch;
+      escapeNext = false;
+      continue;
+    }
+    if (inString) {
+      if (ch === "\\") escapeNext = true;
+      else if (ch === "\"") inString = false;
+      out += ch;
+      continue;
+    }
+    if (ch === "\"") {
+      inString = true;
+      out += ch;
+      continue;
+    }
+    if (ch === ",") {
+      let k = j + 1;
+      while (k < pass1.length && /\s/.test(pass1[k])) k++;
+      if (pass1[k] === "}" || pass1[k] === "]") {
+        continue; // drop trailing comma
+      }
+    }
+    out += ch;
+  }
+  return out;
+}
+
+/**
  * Salvage complete question `{...}` objects from a truncated JSON array/object
  * (e.g. when a model hit max_tokens mid-way through question 9 of 10).
  */
 function recoverTruncatedQuestions(text: string): AiQuestion[] {
-  const startMatch = text.match(/"(?:questions|items|data|quiz|soal|results)"\s*:\s*\[/i);
+  const startMatch = text.match(/"(?:questions|items|data|quiz|soal|soal_soal|daftar_soal|bank_soal|question_list|results|result)"\s*:\s*\[/i);
   const startIdx = startMatch ? (startMatch.index ?? 0) + startMatch[0].length : text.indexOf("[");
   if (startIdx < 0) return [];
 
@@ -769,7 +1009,14 @@ function recoverTruncatedQuestions(text: string): AiQuestion[] {
               recovered.push(parsedObj as AiQuestion);
             }
           } catch {
-            /* skip malformed slice */
+            try {
+              const repairedObj = JSON.parse(repairLlmJson(slice));
+              if (repairedObj && typeof repairedObj === "object") {
+                recovered.push(repairedObj as AiQuestion);
+              }
+            } catch {
+              /* skip malformed slice */
+            }
           }
           objStart = -1;
         }
@@ -794,39 +1041,54 @@ function parseGeneratedPayload(text: string): { questions: AiQuestion[]; parseEr
   }
 
   // Extract content inside markdown ```json ... ``` fences anywhere in the response.
-  const fenceMatch = cleaned.match(/```(?:json)?\s*([\s\S]*?)```/i);
-  const candidate = fenceMatch ? fenceMatch[1].trim() : cleaned.replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/i, "").trim();
+  const fenceMatches = Array.from(cleaned.matchAll(/```(?:json)?\s*([\s\S]*?)```/gi));
+  const candidates: string[] = [];
+  for (const fm of fenceMatches) {
+    if (fm[1]?.trim()) candidates.push(fm[1].trim());
+  }
+  const stripped = cleaned.replace(/^```(?:json)?\s*/i, "").replace(/```\s*$/i, "").trim();
+  if (stripped && !candidates.includes(stripped)) candidates.push(stripped);
 
   const tryParse = (s: string): AiQuestion[] => {
     try {
       return extractQuestionsFromParsedObject(JSON.parse(s));
     } catch {
-      return [];
+      try {
+        return extractQuestionsFromParsedObject(JSON.parse(repairLlmJson(s)));
+      } catch {
+        return [];
+      }
     }
   };
 
-  let list = tryParse(candidate);
+  let list: AiQuestion[] = [];
+  for (const candidate of candidates) {
+    list = tryParse(candidate);
+    if (list.length > 0) break;
 
-  if (list.length === 0) {
     const objMatch = candidate.match(/\{[\s\S]*\}/);
-    if (objMatch) list = tryParse(objMatch[0]);
-  }
+    if (objMatch) {
+      list = tryParse(objMatch[0]);
+      if (list.length > 0) break;
+    }
 
-  if (list.length === 0) {
     const arrMatch = candidate.match(/\[[\s\S]*\]/);
-    if (arrMatch) list = tryParse(arrMatch[0]);
-  }
+    if (arrMatch) {
+      list = tryParse(arrMatch[0]);
+      if (list.length > 0) break;
+    }
 
-  if (list.length === 0) {
     list = recoverTruncatedQuestions(candidate);
+    if (list.length > 0) break;
   }
 
   let parseError: string | undefined;
   if (list.length === 0) {
-    const head = candidate.replace(/\s+/g, " ").slice(0, 160);
+    const primary = candidates[0] ?? stripped;
+    const head = primary.replace(/\s+/g, " ").slice(0, 160);
     parseError =
       head.length > 0
-        ? `Model tidak menghasilkan JSON soal yang valid. Cuplikan jawaban: "${head}${candidate.length > 160 ? "…" : ""}"`
+        ? `Model tidak menghasilkan JSON soal yang valid. Cuplikan jawaban: "${head}${primary.length > 160 ? "…" : ""}"`
         : "Model mengembalikan jawaban kosong.";
   }
   return { questions: list, parseError };
@@ -1254,6 +1516,10 @@ async function runQuestionGenerationTask(params: {
           ? "Periksa bahwa model sudah di-pull di server Ollama dan coba dengan jumlah soal lebih sedikit."
           : "Model tidak mengembalikan format JSON soal yang valid. Coba kurangi jumlah soal atau ganti model lain."
         : "Semua soal dari model ditolak validator — lihat detail alasan di bawah.";
+      console.warn(
+        `[aiagent] generate failed (provider=${config.provider}, model=${config.model}, parsed=${parsed.length}):`,
+        errors[0] || note
+      );
       return {
         ok: false,
         payload: {
@@ -1296,6 +1562,7 @@ async function runQuestionGenerationTask(params: {
   } catch (err: any) {
     const msg = extractReadableAiError(err, "AI question generation failed");
     const timedOut = err?.name === "TimeoutError" || /timeout|abort/i.test(msg);
+    console.warn(`[aiagent] generate exception (provider=${config.provider}, model=${config.model}):`, msg);
     return {
       ok: false,
       payload: {

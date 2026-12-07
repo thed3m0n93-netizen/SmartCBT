@@ -32,6 +32,7 @@ interface MockStore {
   student_sessions: any[];
   student_answers: any[];
   exam_results: any[];
+  exam_retake_requests: any[];
   news: any[];
   learning_modules: any[];
   learning_module_classes: any[];
@@ -230,6 +231,7 @@ function createInitialStore(): MockStore {
         randomize_options: false,
         seb_required: false,
         results_published: true,
+        passing_score: 75,
         status: "published",
         created_at: nowIso(),
       },
@@ -248,7 +250,14 @@ function createInitialStore(): MockStore {
         status: "in_progress",
         started_at: nowIso(),
         submitted_at: null,
+        extra_time_minutes: 0,
         focus_loss_count: 0,
+        anticheat_violations: 0,
+        attempt_number: 1,
+        submit_reason: null,
+        last_previous_score: null,
+        flag_reason: null,
+        flagged_at: null,
       },
     ],
     student_answers: [
@@ -264,6 +273,7 @@ function createInitialStore(): MockStore {
       },
     ],
     exam_results: [],
+    exam_retake_requests: [],
     news: [
       {
         id: "eeeeeeee-0000-0000-0000-000000000001",
@@ -528,6 +538,7 @@ export async function executeMockQuery(sqlText: string, params: any[] = []): Pro
     return ex ? [{ id: ex.id }] : [];
   }
   if (/^insert into exams /i.test(sql)) {
+    const hasPassing = lower.includes("passing_score");
     const ex = {
       id: params[0],
       title: params[1],
@@ -542,14 +553,17 @@ export async function executeMockQuery(sqlText: string, params: any[] = []): Pro
       randomize_options: Boolean(params[10]),
       seb_required: Boolean(params[11]),
       results_published: params[12] !== false && params[12] !== 0,
-      status: params[13] || "draft",
+      passing_score: hasPassing ? Number(params[13] ?? 75) : 75,
+      status: (hasPassing ? params[14] : params[13]) || "draft",
       created_at: nowIso(),
     };
     store.exams.push(ex);
     return [{ ...ex }];
   }
   if (/^update exams set title = \$1/i.test(sql)) {
-    const ex = store.exams.find((e) => String(e.id) === String(params[12]));
+    const hasPassing = lower.includes("passing_score =");
+    const targetId = String(hasPassing ? params[13] : params[12]);
+    const ex = store.exams.find((e) => String(e.id) === targetId);
     if (ex) {
       ex.title = params[0];
       ex.bank_id = params[1];
@@ -562,7 +576,12 @@ export async function executeMockQuery(sqlText: string, params: any[] = []): Pro
       ex.randomize_options = Boolean(params[8]);
       ex.seb_required = Boolean(params[9]);
       ex.results_published = params[10] !== false && params[10] !== 0;
-      ex.status = params[11];
+      if (hasPassing) {
+        ex.passing_score = Number(params[11] ?? 75);
+        ex.status = params[12];
+      } else {
+        ex.status = params[11];
+      }
     }
     return ex ? [{ ...ex }] : [];
   }
@@ -960,11 +979,45 @@ export async function executeMockQuery(sqlText: string, params: any[] = []): Pro
     const ex = store.exams.find((e) => String(e.id) === String(params[0]));
     if (!ex) return [];
     const qb = store.question_banks.find((b) => String(b.id) === String(ex.bank_id));
-    return [{ ...ex, subject_id: qb?.subject_id ?? null }];
+    const subj = qb ? store.subjects.find((s) => Number(s.id) === Number(qb.subject_id)) : null;
+    const teacher = store.users.find((u) => String(u.id) === String(qb?.teacher_id ?? ex.created_by));
+    const sp = params[1] ? store.student_profiles.find((p) => String(p.user_id) === String(params[1])) : null;
+    const cls = sp ? store.classes.find((c) => Number(c.id) === Number(sp.class_id)) : null;
+    const qCount = store.questions.filter((q) => String(q.bank_id) === String(ex.bank_id)).length;
+    return [
+      {
+        ...ex,
+        passing_score: Number(ex.passing_score ?? 75),
+        subject_id: qb?.subject_id ?? null,
+        bank_title: qb?.title ?? "",
+        subject_name: subj?.subject_name ?? "",
+        subject_code: subj?.subject_code ?? "",
+        teacher_name: teacher?.full_name ?? "",
+        class_name: cls?.class_name ?? null,
+        student_number: sp?.student_number ?? null,
+        question_count: qCount,
+      },
+    ];
   }
   if (lower.includes("from exams where id = $1")) {
     const ex = store.exams.find((e) => String(e.id) === String(params[0]));
-    return ex ? [{ ...ex }] : [];
+    return ex ? [{ ...ex, passing_score: Number(ex.passing_score ?? 75) }] : [];
+  }
+  if (lower.includes("from exam_results er") && lower.includes("where er.session_id = $1")) {
+    const sid = String(params[0]);
+    const er = store.exam_results.find((r) => String(r.session_id) === sid);
+    if (!er) return [];
+    const ss = store.student_sessions.find((s) => String(s.id) === sid);
+    const ex = ss ? store.exams.find((e) => String(e.id) === String(ss.exam_id)) : null;
+    return [
+      {
+        ...er,
+        exam_title: ex?.title ?? "",
+        duration_minutes: ex?.duration_minutes ?? 60,
+        results_published: ex?.results_published !== false,
+        student_id: ss?.student_id ?? null,
+      },
+    ];
   }
   if (lower.includes("from student_sessions ss") && lower.includes("join exam_results er") && lower.includes("where ss.exam_id = $1")) {
     const examId = String(params[0]);
@@ -989,6 +1042,10 @@ export async function executeMockQuery(sqlText: string, params: any[] = []): Pro
     if (idx >= 0) store.exam_results[idx] = row;
     else store.exam_results.push(row);
     return [{ ...row }];
+  }
+  if (/^delete from exam_results where session_id = \$1/i.test(sql)) {
+    store.exam_results = store.exam_results.filter((r) => String(r.session_id) !== String(params[0]));
+    return [];
   }
   if (lower.includes("from assignments a") && !lower.includes("count(")) {
     const enrich = (a: any) => {
@@ -1069,6 +1126,89 @@ export async function executeMockQuery(sqlText: string, params: any[] = []): Pro
         };
       });
   }
+  // Student dashboard completed exams query (`from exams e join student_sessions ss ...`)
+  if (lower.includes("from exams e") && lower.includes("join student_sessions ss on ss.exam_id = e.id and ss.student_id = $1") && lower.includes("ss.status = 'completed'")) {
+    const studentId = String(params[0] ?? "");
+    return store.student_sessions
+      .filter((ss) => String(ss.student_id) === studentId && ss.status === "completed")
+      .map((ss) => {
+        const ex = store.exams.find((e) => String(e.id) === String(ss.exam_id));
+        if (!ex) return null;
+        const qb = store.question_banks.find((b) => String(b.id) === String(ex.bank_id));
+        const subj = qb ? store.subjects.find((s) => Number(s.id) === Number(qb.subject_id)) : null;
+        const er = store.exam_results.find((r) => String(r.session_id) === String(ss.id));
+        const sp = store.student_profiles.find((p) => String(p.user_id) === studentId);
+        const cls = sp ? store.classes.find((c) => Number(c.id) === Number(sp.class_id)) : null;
+        const ans = store.student_answers.filter((a) => String(a.session_id) === String(ss.id));
+        const completedAll = store.student_sessions.filter(
+          (s2) => String(s2.exam_id) === String(ex.id) && s2.status === "completed",
+        );
+        return {
+          id: ex.id,
+          title: ex.title,
+          start_time: ex.start_time,
+          end_time: ex.end_time,
+          duration_minutes: ex.duration_minutes,
+          results_published: ex.results_published !== false,
+          passing_score: Number(ex.passing_score ?? 75),
+          subject_name: subj?.subject_name ?? "",
+          class_name: cls?.class_name ?? "",
+          total_score: er ? Number(er.total_score ?? 0) : null,
+          objective_score: er ? Number(er.objective_score ?? 0) : null,
+          essay_score: er ? Number(er.essay_score ?? 0) : null,
+          grade_status: er?.grade_status ?? "graded",
+          generated_at: er?.generated_at ?? null,
+          session_id: ss.id,
+          started_at: ss.started_at,
+          submitted_at: ss.submitted_at,
+          attempt_number: Number(ss.attempt_number || 1),
+          submit_reason: ss.submit_reason ?? null,
+          last_previous_score: ss.last_previous_score ?? null,
+          question_count: store.questions.filter((q) => String(q.bank_id) === String(ex.bank_id)).length,
+          student_number: sp?.student_number ?? null,
+          correct_count: ans.filter((a) => a.is_correct === true).length,
+          wrong_count: ans.filter((a) => a.is_correct === false).length,
+          total_students: completedAll.length,
+          rank: 1,
+        };
+      })
+      .filter(Boolean);
+  }
+
+  // Grading exams list (`from exams e ... where e.status in ('published', 'archived')`)
+  if (lower.includes("from exams e") && lower.includes("where e.status in ('published', 'archived')")) {
+    const ownerId = params.length > 0 ? String(params[0]) : null;
+    return store.exams
+      .filter((e) => (e.status === "published" || e.status === "archived") && (!ownerId || String(e.created_by) === ownerId))
+      .map((e) => {
+        const teacher = store.users.find((u) => String(u.id) === String(e.created_by));
+        const eca = store.exam_class_assignments.filter((x) => String(x.exam_id) === String(e.id));
+        const cls = eca[0] ? store.classes.find((c) => Number(c.id) === Number(eca[0].class_id)) : null;
+        const sessions = store.student_sessions.filter((s) => String(s.exam_id) === String(e.id));
+        const sessionIds = new Set(sessions.map((s) => String(s.id)));
+        const flaggedCount = store.student_answers.filter((a) => sessionIds.has(String(a.session_id)) && a.is_flagged).length;
+        const pendingRetakes = store.exam_retake_requests.filter((r) => String(r.exam_id) === String(e.id) && r.status === "pending").length;
+        return {
+          id: e.id,
+          title: e.title,
+          status: e.status,
+          start_time: e.start_time,
+          end_time: e.end_time,
+          created_by: e.created_by,
+          results_published: e.results_published !== false,
+          passing_score: Number(e.passing_score ?? 75),
+          teacher_name: teacher?.full_name ?? "",
+          class_name: cls?.class_name ?? "",
+          grade_level: cls?.grade_level ?? "",
+          assigned_classes: eca.length,
+          total_sessions: sessions.length,
+          completed_sessions: sessions.filter((s) => s.status === "completed").length,
+          flagged_count: flaggedCount,
+          pending_retakes: pendingRetakes,
+        };
+      });
+  }
+
   if (lower.includes("from exams e") && !/^select\s+count\(/i.test(sql) && !lower.includes("with student_class as")) {
     return store.exams.map((e) => {
       const teacher = store.users.find((u) => String(u.id) === String(e.created_by));
@@ -1078,8 +1218,10 @@ export async function executeMockQuery(sqlText: string, params: any[] = []): Pro
       const cls = eca[0] ? store.classes.find((c) => Number(c.id) === Number(eca[0].class_id)) : null;
       const sessions = store.student_sessions.filter((s) => String(s.exam_id) === String(e.id));
       const qCount = store.questions.filter((q) => String(q.bank_id) === String(e.bank_id)).length;
+      const pendingRetakes = store.exam_retake_requests.filter((r) => String(r.exam_id) === String(e.id) && r.status === "pending").length;
       return {
         ...e,
+        passing_score: Number(e.passing_score ?? 75),
         teacher_name: teacher?.full_name ?? "",
         subject_name: subj?.subject_name ?? "",
         subject_code: subj?.subject_code ?? "",
@@ -1089,6 +1231,7 @@ export async function executeMockQuery(sqlText: string, params: any[] = []): Pro
         total_students: sessions.length,
         completed_students: sessions.filter((s) => s.status === "completed").length,
         question_count: qCount,
+        pending_retakes: pendingRetakes,
       };
     });
   }
@@ -1098,19 +1241,31 @@ export async function executeMockQuery(sqlText: string, params: any[] = []): Pro
     const studentId = String(params[0] ?? "");
     const sp = store.student_profiles.find((p) => String(p.user_id) === studentId);
     if (!sp) return [];
+    const nowMs = Date.now();
     return store.exams
-      .filter((e) =>
-        e.status === "published" &&
-        store.exam_class_assignments.some(
+      .filter((e) => {
+        if (e.status !== "published") return false;
+        const assigned = store.exam_class_assignments.some(
           (eca) => String(eca.exam_id) === String(e.id) && Number(eca.class_id) === Number(sp.class_id)
-        )
-      )
+        );
+        if (!assigned) return false;
+        const completed = store.student_sessions.some(
+          (ss) => String(ss.exam_id) === String(e.id) && String(ss.student_id) === studentId && ss.status === "completed"
+        );
+        if (completed) return false;
+        const approvedRetake = store.exam_retake_requests.some(
+          (r) => String(r.exam_id) === String(e.id) && String(r.student_id) === studentId && r.status === "approved"
+        );
+        const activeWindow = new Date(e.end_time).getTime() > nowMs;
+        return activeWindow || approvedRetake;
+      })
       .map((e) => {
         const qb = store.question_banks.find((b) => String(b.id) === String(e.bank_id));
         const subj = qb ? store.subjects.find((s) => Number(s.id) === Number(qb.subject_id)) : null;
         const cls = store.classes.find((c) => Number(c.id) === Number(sp.class_id));
         return {
           ...e,
+          passing_score: Number(e.passing_score ?? 75),
           subject_name: subj?.subject_name ?? "",
           class_name: cls?.class_name ?? "",
           question_count: store.questions.filter((q) => String(q.bank_id) === String(e.bank_id)).length,
@@ -2693,6 +2848,494 @@ export async function executeMockQuery(sqlText: string, params: any[] = []): Pro
       if (target) {
         target.status = params[0];
         target.updated_at = nowIso();
+      }
+    }
+    return [];
+  }
+
+  // ── Student sessions, answers, monitoring, grading & exam_retake_requests ──
+  if (/^select .* from student_sessions where exam_id = \$1 and student_id = \$2/i.test(sql)) {
+    const row = store.student_sessions.find(
+      (ss) => String(ss.exam_id) === String(params[0]) && String(ss.student_id) === String(params[1]),
+    );
+    return row ? [{ ...row }] : [];
+  }
+  if (/^select .* from student_sessions where student_id = \$1/i.test(sql)) {
+    return store.student_sessions
+      .filter((ss) => String(ss.student_id) === String(params[0]))
+      .map((ss) => ({ ...ss }));
+  }
+  if (/^select .* from student_sessions where id = \$1/i.test(sql)) {
+    const row = store.student_sessions.find((ss) => String(ss.id) === String(params[0]));
+    return row ? [{ ...row }] : [];
+  }
+  if (/^select ss\.id, ss\.exam_id, ss\.student_id, ss\.status, ss\.attempt_number/i.test(sql)) {
+    const isBySessionId = lower.includes("where ss.id = $1");
+    const ss = isBySessionId
+      ? store.student_sessions.find((s) => String(s.id) === String(params[0]))
+      : store.student_sessions.find(
+          (s) => String(s.exam_id) === String(params[0]) && String(s.student_id) === String(params[1]),
+        );
+    if (!ss) return [];
+    const ex = store.exams.find((e) => String(e.id) === String(ss.exam_id));
+    const u = store.users.find((x) => String(x.id) === String(ss.student_id));
+    const er = store.exam_results.find((r) => String(r.session_id) === String(ss.id));
+    return [
+      {
+        ...ss,
+        exam_title: ex?.title ?? "",
+        exam_created_by: ex?.created_by ?? null,
+        student_name: u?.full_name ?? "",
+        total_score: er ? Number(er.total_score ?? 0) : null,
+      },
+    ];
+  }
+  if (lower.includes("from student_sessions ss") && lower.includes("join exams e on e.id = ss.exam_id") && lower.includes("where ss.id = $1")) {
+    const ss = store.student_sessions.find((s) => String(s.id) === String(params[0]));
+    if (!ss) return [];
+    const ex = store.exams.find((e) => String(e.id) === String(ss.exam_id));
+    return [
+      {
+        ...ss,
+        bank_id: ex?.bank_id ?? null,
+        duration_minutes: ex?.duration_minutes ?? 60,
+        seb_required: ex?.seb_required ?? false,
+        seb_config_hash: ex?.seb_config_hash ?? null,
+      },
+    ];
+  }
+  if (/^insert into student_sessions\b/i.test(sql)) {
+    const row = {
+      id: nextUuid("ss"),
+      exam_id: params[0],
+      student_id: params[1],
+      status: "in_progress",
+      started_at: nowIso(),
+      submitted_at: null,
+      ip_address: params[2] ?? null,
+      device_id: params[3] ?? null,
+      user_agent: params[4] ?? null,
+      extra_time_minutes: 0,
+      focus_loss_count: 0,
+      anticheat_violations: 0,
+      attempt_number: 1,
+      submit_reason: null,
+      last_previous_score: null,
+      flag_reason: null,
+      flagged_at: null,
+    };
+    store.student_sessions.push(row);
+    return [{ ...row }];
+  }
+  if (/^update student_sessions set status = 'in_progress', started_at = now\(\), ip_address = \$2/i.test(sql)) {
+    const ss = store.student_sessions.find((s) => String(s.id) === String(params[0]));
+    if (ss) {
+      ss.status = "in_progress";
+      ss.started_at = nowIso();
+      ss.ip_address = params[1] ?? ss.ip_address;
+      ss.device_id = params[2] ?? ss.device_id;
+      ss.user_agent = params[3] ?? ss.user_agent;
+    }
+    return ss ? [{ ...ss }] : [];
+  }
+  if (/^update student_sessions set status = 'completed', submitted_at = now\(\), submit_reason = \$2/i.test(sql)) {
+    const ss = store.student_sessions.find((s) => String(s.id) === String(params[0]));
+    if (ss && ss.status !== "completed") {
+      ss.status = "completed";
+      ss.submitted_at = nowIso();
+      ss.submit_reason = params[1] ?? "manual";
+    }
+    return [];
+  }
+  if (/^update student_sessions set status = 'completed', submitted_at = now\(\), submit_reason = 'force_submit'/i.test(sql)) {
+    const ss = store.student_sessions.find((s) => String(s.id) === String(params[0]));
+    if (ss) {
+      ss.status = "completed";
+      ss.submitted_at = nowIso();
+      ss.submit_reason = "force_submit";
+    }
+    return [];
+  }
+  if (/^update student_sessions set status = 'completed', submitted_at = coalesce\(submitted_at, now\(\)\)/i.test(sql)) {
+    const ss = store.student_sessions.find((s) => String(s.id) === String(params[0]));
+    if (ss && ss.status !== "completed") {
+      ss.status = "completed";
+      ss.submitted_at = ss.submitted_at || nowIso();
+      ss.submit_reason = ss.submit_reason || "time_up";
+    }
+    return [];
+  }
+  if (/^update student_sessions set status = 'not_started', attempt_number =/i.test(sql)) {
+    const ss = store.student_sessions.find((s) => String(s.id) === String(params[2]));
+    if (ss) {
+      ss.status = "not_started";
+      ss.attempt_number = Number(ss.attempt_number || 1) + 1;
+      ss.last_previous_score = params[0] != null ? Number(params[0]) : null;
+      ss.started_at = null;
+      ss.submitted_at = null;
+      ss.submit_reason = null;
+      ss.focus_loss_count = 0;
+      ss.anticheat_violations = 0;
+      ss.flag_reason = null;
+      ss.flagged_at = null;
+      ss.extra_time_minutes = Number(ss.extra_time_minutes || 0) + Number(params[1] || 0);
+    }
+    return [];
+  }
+  if (/^update student_sessions set extra_time_minutes =/i.test(sql)) {
+    const ss = store.student_sessions.find((s) => String(s.id) === String(params[1]));
+    if (ss) {
+      ss.extra_time_minutes = Number(ss.extra_time_minutes || 0) + Number(params[0] || 0);
+      return [{ extra_time_minutes: ss.extra_time_minutes }];
+    }
+    return [];
+  }
+  if (/^update student_sessions set status = 'in_progress', focus_loss_count =/i.test(sql)) {
+    const ss = store.student_sessions.find((s) => String(s.id) === String(params[0]));
+    if (ss) {
+      ss.status = "in_progress";
+      ss.started_at = nowIso();
+      ss.submitted_at = null;
+      return [{ status: ss.status, started_at: ss.started_at }];
+    }
+    return [];
+  }
+  if (/^update student_sessions set status = \$1, flag_reason = \$2/i.test(sql)) {
+    const ss = store.student_sessions.find((s) => String(s.id) === String(params[3]));
+    if (ss) {
+      ss.status = params[0];
+      ss.flag_reason = params[1] ?? null;
+      ss.flagged_at = params[2] ? new Date(params[2]).toISOString() : null;
+      return [{ status: ss.status, flag_reason: ss.flag_reason, flagged_at: ss.flagged_at }];
+    }
+    return [];
+  }
+  if (/^update student_sessions set focus_loss_count =/i.test(sql)) {
+    const ss = store.student_sessions.find((s) => String(s.id) === String(params[0]));
+    if (ss && ss.status !== "completed") {
+      ss.focus_loss_count = Number(ss.focus_loss_count || 0) + 1;
+      return [{ focus_loss_count: ss.focus_loss_count }];
+    }
+    return [];
+  }
+  if (/^update student_sessions set anticheat_violations =/i.test(sql)) {
+    const ss = store.student_sessions.find((s) => String(s.id) === String(params[2]));
+    if (ss && ss.status !== "completed") {
+      const amt = Number(params[0] || 1);
+      ss.anticheat_violations = Number(ss.anticheat_violations || 0) + amt;
+      if (["visibility", "blur", "fullscreen"].includes(String(params[1]))) {
+        ss.focus_loss_count = Number(ss.focus_loss_count || 0) + amt;
+      }
+      return [{ anticheat_violations: ss.anticheat_violations, focus_loss_count: ss.focus_loss_count }];
+    }
+    return [];
+  }
+  if (/^update student_sessions set seb_verified_at = now\(\)/i.test(sql)) {
+    const ss = store.student_sessions.find((s) => String(s.id) === String(params[0]));
+    if (ss) ss.seb_verified_at = nowIso();
+    return [];
+  }
+
+  // student_answers CRUD
+  if (/^select .* from student_answers where session_id = \$1 and question_id = \$2/i.test(sql)) {
+    const row = store.student_answers.find(
+      (a) => String(a.session_id) === String(params[0]) && String(a.question_id) === String(params[1]),
+    );
+    return row ? [{ ...row }] : [];
+  }
+  if (/^select .* from student_answers where session_id = \$1/i.test(sql) || (lower.includes("from student_answers sa") && lower.includes("where sa.session_id = $1"))) {
+    return store.student_answers
+      .filter((a) => String(a.session_id) === String(params[0]))
+      .map((a) => {
+        const q = store.questions.find((x) => String(x.id) === String(a.question_id));
+        return {
+          ...a,
+          question_type: q?.question_type,
+          score_weight: q?.score_weight ?? 1,
+        };
+      });
+  }
+  if (/^insert into student_answers\b/i.test(sql)) {
+    let resp = params[2];
+    if (typeof resp === "string") {
+      try { resp = JSON.parse(resp); } catch { /* keep */ }
+    }
+    const row = {
+      id: ++seqId,
+      session_id: params[0],
+      question_id: params[1],
+      student_response: resp,
+      is_correct: params[3] ?? null,
+      score_obtained: params[4] != null ? Number(params[4]) : null,
+      is_flagged: false,
+      updated_at: nowIso(),
+    };
+    store.student_answers.push(row);
+    return [{ ...row }];
+  }
+  if (/^update student_answers set student_response = \$1/i.test(sql)) {
+    const row = store.student_answers.find(
+      (a) => String(a.session_id) === String(params[4]) && String(a.question_id) === String(params[5]),
+    );
+    if (row) {
+      let resp = params[0];
+      if (typeof resp === "string") {
+        try { resp = JSON.parse(resp); } catch { /* keep */ }
+      }
+      row.student_response = resp;
+      row.is_correct = params[1] ?? null;
+      row.score_obtained = params[2] != null ? Number(params[2]) : null;
+      row.updated_at = params[3] ?? nowIso();
+    }
+    return [];
+  }
+  if (/^delete from student_answers where session_id = \$1/i.test(sql)) {
+    store.student_answers = store.student_answers.filter((a) => String(a.session_id) !== String(params[0]));
+    return [];
+  }
+
+  // Grading student list (`from student_sessions ss join users u ... where ss.exam_id = $1`)
+  if (lower.includes("from student_sessions ss") && lower.includes("where ss.exam_id = $1") && lower.includes("er.total_score")) {
+    const examId = String(params[0]);
+    const ex = store.exams.find((e) => String(e.id) === examId);
+    const examQuestions = ex ? store.questions.filter((q) => String(q.bank_id) === String(ex.bank_id)) : [];
+    const essayMax = examQuestions
+      .filter((q) => q.question_type === "essay")
+      .reduce((acc, q) => acc + Number(q.score_weight || 0), 0);
+    return store.student_sessions
+      .filter((ss) => String(ss.exam_id) === examId)
+      .map((ss) => {
+        const u = store.users.find((x) => String(x.id) === String(ss.student_id));
+        const sp = store.student_profiles.find((p) => String(p.user_id) === String(ss.student_id));
+        const cls = sp ? store.classes.find((c) => Number(c.id) === Number(sp.class_id)) : null;
+        const er = store.exam_results.find((r) => String(r.session_id) === String(ss.id));
+        const ans = store.student_answers.filter((a) => String(a.session_id) === String(ss.id));
+        return {
+          session_id: ss.id,
+          student_id: ss.student_id,
+          status: ss.status,
+          started_at: ss.started_at,
+          submitted_at: ss.submitted_at,
+          attempt_number: Number(ss.attempt_number || 1),
+          submit_reason: ss.submit_reason ?? null,
+          last_previous_score: ss.last_previous_score ?? null,
+          full_name: u?.full_name ?? "",
+          username: u?.username ?? "",
+          student_number: sp?.student_number ?? null,
+          class_name: cls?.class_name ?? null,
+          grade_level: cls?.grade_level ?? null,
+          exam_title: ex?.title ?? "",
+          results_published: ex?.results_published !== false,
+          passing_score: Number(ex?.passing_score ?? 75),
+          total_score: er ? Number(er.total_score ?? 0) : null,
+          objective_score: er ? Number(er.objective_score ?? 0) : null,
+          essay_score: er ? Number(er.essay_score ?? 0) : null,
+          grade_status: er?.grade_status ?? "graded",
+          generated_at: er?.generated_at ?? null,
+          total_questions: examQuestions.length,
+          correct_count: ans.filter((a) => a.is_correct === true).length,
+          wrong_count: ans.filter((a) => a.is_correct === false).length,
+          essay_max: essayMax,
+        };
+      });
+  }
+
+  // Monitoring feeds (`from student_sessions ss`)
+  if (lower.includes("from student_sessions ss") && lower.includes("ss.focus_loss_count")) {
+    const byExam = lower.includes("where ss.exam_id = $1");
+    const list = byExam
+      ? store.student_sessions.filter((ss) => String(ss.exam_id) === String(params[0]))
+      : store.student_sessions.filter((ss) => ss.status !== "not_started");
+    return list.map((ss) => {
+      const u = store.users.find((x) => String(x.id) === String(ss.student_id));
+      const sp = store.student_profiles.find((p) => String(p.user_id) === String(ss.student_id));
+      const cls = sp ? store.classes.find((c) => Number(c.id) === Number(sp.class_id)) : null;
+      const ex = store.exams.find((e) => String(e.id) === String(ss.exam_id));
+      const er = store.exam_results.find((r) => String(r.session_id) === String(ss.id));
+      const pendingRetake = store.exam_retake_requests.find(
+        (r) => String(r.session_id) === String(ss.id) && r.status === "pending",
+      );
+      const ans = store.student_answers.filter((a) => String(a.session_id) === String(ss.id));
+      const totalQ = ex ? store.questions.filter((q) => String(q.bank_id) === String(ex.bank_id)).length : 0;
+      return {
+        ...ss,
+        attempt_number: Number(ss.attempt_number || 1),
+        full_name: u?.full_name ?? "",
+        username: u?.username ?? "",
+        student_number: sp?.student_number ?? null,
+        class_id: sp?.class_id ?? null,
+        class_name: cls?.class_name ?? null,
+        grade_level: cls?.grade_level ?? null,
+        exam_title: ex?.title ?? "",
+        exam_duration_minutes: ex?.duration_minutes ?? 60,
+        passing_score: Number(ex?.passing_score ?? 75),
+        score: er ? Number(er.total_score ?? 0) : 0,
+        pending_retake_id: pendingRetake?.id ?? null,
+        answered_count: ans.length,
+        total_questions: totalQ,
+      };
+    });
+  }
+
+  // exam_retake_requests CRUD
+  if (/^select id, status from exam_retake_requests where exam_id = \$1 and student_id = \$2/i.test(sql)) {
+    const row = [...store.exam_retake_requests]
+      .reverse()
+      .find(
+        (r) =>
+          String(r.exam_id) === String(params[0]) &&
+          String(r.student_id) === String(params[1]) &&
+          (r.status === "pending" || r.status === "approved"),
+      );
+    return row ? [{ id: row.id, status: row.status }] : [];
+  }
+  if (/^select id from exam_retake_requests where exam_id = \$1 and student_id = \$2 and status = 'pending'/i.test(sql)) {
+    const row = [...store.exam_retake_requests]
+      .reverse()
+      .find(
+        (r) =>
+          String(r.exam_id) === String(params[0]) &&
+          String(r.student_id) === String(params[1]) &&
+          r.status === "pending",
+      );
+    return row ? [{ id: row.id }] : [];
+  }
+  if (/^select id, student_id, status, request_type, reason, review_note, created_at from exam_retake_requests where exam_id = \$1/i.test(sql)) {
+    return store.exam_retake_requests
+      .filter((r) => String(r.exam_id) === String(params[0]))
+      .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)))
+      .map((r) => ({ ...r }));
+  }
+  if (lower.includes("from exam_retake_requests r") && lower.includes("where r.exam_id = $1 and r.student_id = $2")) {
+    const rows = store.exam_retake_requests
+      .filter((r) => String(r.exam_id) === String(params[0]) && String(r.student_id) === String(params[1]))
+      .sort((a, b) => String(b.created_at).localeCompare(String(a.created_at)));
+    if (rows.length === 0) return [];
+    const r = rows[0];
+    const rev = r.reviewed_by ? store.users.find((u) => String(u.id) === String(r.reviewed_by)) : null;
+    return [{ ...r, reviewer_name: rev?.full_name ?? null }];
+  }
+  if (lower.includes("from exam_retake_requests r") && lower.includes("where r.id = $1")) {
+    const r = store.exam_retake_requests.find((x) => String(x.id) === String(params[0]));
+    if (!r) return [];
+    const ex = store.exams.find((e) => String(e.id) === String(r.exam_id));
+    const u = store.users.find((x) => String(x.id) === String(r.student_id));
+    return [
+      {
+        ...r,
+        exam_title: ex?.title ?? "",
+        exam_created_by: ex?.created_by ?? null,
+        student_name: u?.full_name ?? "",
+      },
+    ];
+  }
+  if (/^select \* from exam_retake_requests where id = \$1/i.test(sql)) {
+    const r = store.exam_retake_requests.find((x) => String(x.id) === String(params[0]));
+    return r ? [{ ...r }] : [];
+  }
+  if (lower.includes("from exam_retake_requests r")) {
+    const enrich = (r: any) => {
+      const ex = store.exams.find((e) => String(e.id) === String(r.exam_id));
+      const qb = ex ? store.question_banks.find((b) => String(b.id) === String(ex.bank_id)) : null;
+      const subj = qb ? store.subjects.find((s) => Number(s.id) === Number(qb.subject_id)) : null;
+      const stu = store.users.find((u) => String(u.id) === String(r.student_id));
+      const sp = store.student_profiles.find((p) => String(p.user_id) === String(r.student_id));
+      const cls = sp ? store.classes.find((c) => Number(c.id) === Number(sp.class_id)) : null;
+      const ss = store.student_sessions.find((s) => String(s.id) === String(r.session_id));
+      const er = ss ? store.exam_results.find((res) => String(res.session_id) === String(ss.id)) : null;
+      const rev = r.reviewed_by ? store.users.find((u) => String(u.id) === String(r.reviewed_by)) : null;
+      return {
+        ...r,
+        exam_title: ex?.title ?? "",
+        exam_created_by: ex?.created_by ?? null,
+        passing_score: Number(ex?.passing_score ?? 75),
+        subject_name: subj?.subject_name ?? "",
+        student_name: stu?.full_name ?? "",
+        student_username: stu?.username ?? "",
+        student_number: sp?.student_number ?? null,
+        class_name: cls?.class_name ?? null,
+        grade_level: cls?.grade_level ?? null,
+        current_session_status: ss?.status ?? null,
+        submit_reason: ss?.submit_reason ?? null,
+        current_attempt_number: Number(ss?.attempt_number || 1),
+        current_score: er ? Number(er.total_score ?? 0) : null,
+        reviewer_name: rev?.full_name ?? null,
+      };
+    };
+
+    let rows = store.exam_retake_requests.map(enrich);
+    if (lower.includes("where r.student_id = $1")) {
+      rows = rows.filter((r) => String(r.student_id) === String(params[0]));
+    } else {
+      let pIdx = 0;
+      if (lower.includes("e.created_by = $")) {
+        const ownerId = String(params[pIdx++]);
+        rows = rows.filter((r) => String(r.exam_created_by) === ownerId);
+      }
+      if (lower.includes("r.exam_id = $")) {
+        const examId = String(params[pIdx++]);
+        rows = rows.filter((r) => String(r.exam_id) === examId);
+      }
+      if (lower.includes("r.status = $")) {
+        const status = String(params[pIdx++]);
+        rows = rows.filter((r) => r.status === status);
+      }
+    }
+    return rows.sort((a, b) => {
+      if (a.status === "pending" && b.status !== "pending") return -1;
+      if (a.status !== "pending" && b.status === "pending") return 1;
+      return String(b.created_at).localeCompare(String(a.created_at));
+    });
+  }
+  if (/^insert into exam_retake_requests\b/i.test(sql)) {
+    const isGrant = lower.includes("'approved'");
+    const row = {
+      id: params[0],
+      exam_id: params[1],
+      student_id: params[2],
+      session_id: params[3],
+      attempt_number: Number(params[4] ?? 1),
+      previous_score: params[5] != null ? Number(params[5]) : null,
+      request_type: params[6] ?? "remedial",
+      reason: params[7] ?? "",
+      status: isGrant ? "approved" : "pending",
+      reviewed_by: isGrant ? (params[8] ?? null) : null,
+      review_note: isGrant ? (params[9] ?? null) : null,
+      approved_at: isGrant ? nowIso() : null,
+      completed_at: null,
+      created_at: nowIso(),
+      updated_at: nowIso(),
+    };
+    store.exam_retake_requests.unshift(row);
+    return [{ ...row }];
+  }
+  if (/^update exam_retake_requests set status = 'approved'/i.test(sql)) {
+    const row = store.exam_retake_requests.find((r) => String(r.id) === String(params[2]));
+    if (row) {
+      row.status = "approved";
+      row.reviewed_by = params[0];
+      row.review_note = params[1] ?? row.review_note ?? null;
+      row.approved_at = nowIso();
+      row.updated_at = nowIso();
+    }
+    return [];
+  }
+  if (/^update exam_retake_requests set status = 'rejected'/i.test(sql)) {
+    const row = store.exam_retake_requests.find((r) => String(r.id) === String(params[2]));
+    if (row) {
+      row.status = "rejected";
+      row.reviewed_by = params[0];
+      row.review_note = params[1] ?? null;
+      row.updated_at = nowIso();
+    }
+    return [];
+  }
+  if (/^update exam_retake_requests set status = 'completed'/i.test(sql)) {
+    for (const r of store.exam_retake_requests) {
+      if (String(r.exam_id) === String(params[0]) && String(r.student_id) === String(params[1]) && r.status === "approved") {
+        r.status = "completed";
+        r.completed_at = nowIso();
+        r.updated_at = nowIso();
       }
     }
     return [];

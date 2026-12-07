@@ -2,7 +2,7 @@
 import { randomUUID } from "node:crypto";
 import { query, queryOne, addRoute, json, jsonPaged, likeParam, parsePagedRequest, type AuthenticatedRequest } from "./utils.js";
 import { NOT_OWNER, isAdminCaller, requireStaff } from "./ownership.js";
-import { ensureResultsPublishedColumn } from "./schema.js";
+import { ensureResultsPublishedColumn, ensureRetakeSchema } from "./schema.js";
 import { recordAuditLog } from "./audit.js";
 
 const EXAM_STATUSES = ["draft", "published", "archived"] as const;
@@ -27,6 +27,7 @@ function toSqlTimestamp(value: any): string | null {
 // GET /api/exams
 addRoute("GET", /^\/api\/exams$/, async (req, res) => {
   await ensureResultsPublishedColumn();
+  await ensureRetakeSchema();
   // Optional server-side paging/sorting/search:
   //   ?page=1&pageSize=25&sort=start|title|subject|status|teacher&dir=desc&search=uts
   // Without those parameters the legacy bare-array response is returned.
@@ -77,6 +78,9 @@ addRoute("GET", /^\/api\/exams$/, async (req, res) => {
     LEFT JOIN (
       SELECT bank_id, COUNT(*) as total_questions FROM questions GROUP BY bank_id
     ) ffb ON ffb.bank_id = e.bank_id
+    LEFT JOIN (
+      SELECT exam_id, COUNT(*) as pending_retakes FROM exam_retake_requests WHERE status = 'pending' GROUP BY exam_id
+    ) rr ON rr.exam_id = e.id
   `;
 
   const select = `
@@ -84,6 +88,7 @@ addRoute("GET", /^\/api\/exams$/, async (req, res) => {
       e.id, e.title, e.duration_minutes, e.start_time, e.end_time,
       e.dynamic_token, e.is_token_active, e.randomize_questions,
       e.randomize_options, e.seb_required, COALESCE(e.results_published, TRUE) as results_published,
+      COALESCE(e.passing_score, 75) as passing_score,
       e.status, e.created_at,
       e.bank_id, e.created_by,
       u.full_name as teacher_name,
@@ -93,7 +98,8 @@ addRoute("GET", /^\/api\/exams$/, async (req, res) => {
       COALESCE(ebc.assigned_count, 0) as assigned_classes,
       COALESCE(ss.total_students, 0) as total_students,
       COALESCE(ss.completed_students, 0) as completed_students,
-      COALESCE(ffb.total_questions, 0) as question_count
+      COALESCE(ffb.total_questions, 0) as question_count,
+      COALESCE(rr.pending_retakes, 0) as pending_retakes
     ${fromJoins}
     ${where}
     ORDER BY ${order}
@@ -151,9 +157,10 @@ addRoute("GET", /^\/api\/exams\/active$/, async (_req, res) => {
 // AFTER /api/exams/active so the literal "active" is never treated as an id.
 addRoute("GET", /^\/api\/exams\/(?!active$)[^/]+$/, async (req, res) => {
   await ensureResultsPublishedColumn();
+  await ensureRetakeSchema();
   const examId = req.url.split("?")[0].match(/^\/api\/exams\/([^/]+)$/)![1];
   const exam = await queryOne(
-    `SELECT e.*, u.full_name as teacher_name,
+    `SELECT e.*, COALESCE(e.passing_score, 75) as passing_score, u.full_name as teacher_name,
             s.subject_name, qb.title as bank_title,
             (SELECT COUNT(*) FROM questions WHERE bank_id = e.bank_id) as question_count
      FROM exams e
@@ -178,9 +185,10 @@ addRoute("GET", /^\/api\/exams\/(?!active$)[^/]+$/, async (req, res) => {
 // GET /api/exam/:id
 addRoute("GET", /^\/api\/exam\/[^/]+$/, async (req, res) => {
   await ensureResultsPublishedColumn();
+  await ensureRetakeSchema();
   const examId = req.url.split("?")[0].match(/^\/api\/exam\/([^/]+)$/)![1];
   const exam = await queryOne(
-    `SELECT e.*, u.full_name as teacher_name,
+    `SELECT e.*, COALESCE(e.passing_score, 75) as passing_score, u.full_name as teacher_name,
             s.subject_name, qb.title as bank_title,
             (SELECT COUNT(*) FROM questions WHERE bank_id = e.bank_id) as question_count
      FROM exams e
@@ -209,6 +217,7 @@ addRoute("GET", /^\/api\/exam\/[^/]+$/, async (req, res) => {
 addRoute("POST", /^\/api\/exams$/, async (req: AuthenticatedRequest, res, body) => {
   if (!requireStaff(req, res)) return;
   await ensureResultsPublishedColumn();
+  await ensureRetakeSchema();
   const caller = req.authUser!;
   const title = typeof body.title === "string" ? body.title.trim() : "";
   const bankId = typeof body.bankId === "string" ? body.bankId : "";
@@ -224,6 +233,8 @@ addRoute("POST", /^\/api\/exams$/, async (req: AuthenticatedRequest, res, body) 
     : [];
   const status = EXAM_STATUSES.includes(body.status) ? body.status : "draft";
   const resultsPublished = body.resultsPublished !== undefined ? Boolean(body.resultsPublished) : true;
+  const passingRaw = Number(body.passingScore ?? body.passing_score ?? 75);
+  const passingScore = Number.isFinite(passingRaw) ? Math.max(0, Math.min(100, Math.round(passingRaw))) : 75;
 
   if (!title) return json(res, { error: "title is required" }, 400);
   if (!bankId) return json(res, { error: "bankId is required" }, 400);
@@ -257,8 +268,8 @@ addRoute("POST", /^\/api\/exams$/, async (req: AuthenticatedRequest, res, body) 
     `INSERT INTO exams
        (id, title, bank_id, created_by, duration_minutes, start_time, end_time,
         dynamic_token, is_token_active, randomize_questions, randomize_options,
-        seb_required, results_published, status)
-     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)`,
+        seb_required, results_published, passing_score, status)
+     VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15)`,
     [
       id,
       title,
@@ -273,6 +284,7 @@ addRoute("POST", /^\/api\/exams$/, async (req: AuthenticatedRequest, res, body) 
       !!body.randomizeOptions,
       !!body.sebRequired,
       resultsPublished,
+      passingScore,
       status,
     ]
   );
@@ -298,6 +310,7 @@ addRoute("POST", /^\/api\/exams$/, async (req: AuthenticatedRequest, res, body) 
 addRoute("PUT", /^\/api\/exams\/[^/]+$/, async (req: AuthenticatedRequest, res, body) => {
   if (!requireStaff(req, res)) return;
   await ensureResultsPublishedColumn();
+  await ensureRetakeSchema();
   const caller = req.authUser!;
   const examId = req.url.split("?")[0].match(/^\/api\/exams\/([^/]+)$/)![1];
   const existing = await queryOne(`SELECT * FROM exams WHERE id = $1`, [examId]);
@@ -353,12 +366,19 @@ addRoute("PUT", /^\/api\/exams\/[^/]+$/, async (req: AuthenticatedRequest, res, 
     tokenActive = false;
   }
 
+  const passingRaw = body.passingScore ?? body.passing_score;
+  const passingScore =
+    passingRaw !== undefined && Number.isFinite(Number(passingRaw))
+      ? Math.max(0, Math.min(100, Math.round(Number(passingRaw))))
+      : Number(existing.passing_score ?? 75);
+
   await query(
     `UPDATE exams
         SET title = $1, bank_id = $2, duration_minutes = $3, start_time = $4, end_time = $5,
             dynamic_token = $6, is_token_active = $7, randomize_questions = $8,
-            randomize_options = $9, seb_required = $10, results_published = $11, status = $12
-      WHERE id = $13`,
+            randomize_options = $9, seb_required = $10, results_published = $11,
+            passing_score = $12, status = $13
+      WHERE id = $14`,
     [
       title,
       bankId,
@@ -373,6 +393,7 @@ addRoute("PUT", /^\/api\/exams\/[^/]+$/, async (req: AuthenticatedRequest, res, 
       body.randomizeOptions !== undefined ? !!body.randomizeOptions : !!existing.randomize_options,
       body.sebRequired !== undefined ? !!body.sebRequired : !!existing.seb_required,
       resultsPublished,
+      passingScore,
       status,
       examId,
     ]

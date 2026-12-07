@@ -42,6 +42,7 @@ const DROP_ORDER: string[] = [
   "adm_effective_weeks",
   "adm_calendar_events",
   "adm_academic_years",
+  "exam_retake_requests",
   "exam_results",
   "student_answers",
   "student_sessions",

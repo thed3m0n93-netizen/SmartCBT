@@ -1,7 +1,7 @@
 /** SmartCBT — Monitoring API handlers (server-side only) */
 import { query, queryOne, addRoute, json } from "./utils.js";
 import { recomputeExamResults } from "./results.js";
-import { ensureColumn } from "./schema.js";
+import { ensureColumn, ensureRetakeSchema } from "./schema.js";
 import { sessionExpiresAtIso } from "./session-time.js";
 import {
   NOT_STAFF,
@@ -73,6 +73,7 @@ async function ownerGate(
 /** Teacher-forced submission: completes the session and recomputes results. */
 async function forceSubmitCore(sessionId: string): Promise<ApiResult> {
   if (!sessionId) return failResult(400, { error: "Session id required" });
+  await ensureRetakeSchema();
   const session = await queryOne(
     `SELECT id, exam_id, student_id, status FROM student_sessions WHERE id = $1`,
     [sessionId]
@@ -83,10 +84,16 @@ async function forceSubmitCore(sessionId: string): Promise<ApiResult> {
   }
   await query(
     `UPDATE student_sessions
-        SET status = 'completed', submitted_at = NOW()
+        SET status = 'completed', submitted_at = NOW(), submit_reason = 'force_submit'
       WHERE id = $1`,
     [sessionId]
   );
+  await query(
+    `UPDATE exam_retake_requests
+        SET status = 'completed', completed_at = NOW(), updated_at = NOW()
+      WHERE exam_id = $1 AND student_id = $2 AND status = 'approved'`,
+    [session.exam_id, session.student_id]
+  ).catch(() => {});
   const result = await recomputeExamResults(sessionId);
   return okResult({ success: true, sessionId, result });
 }
@@ -322,16 +329,23 @@ addRoute("POST", /^\/api\/monitoring\/violation$/, async (req, res, body) => {
 /** Row-per-student feed across every active exam (also the SSE snapshot query). */
 async function fetchAllMonitoringRows() {
   await ensureFlagColumns();
+  await ensureRetakeSchema();
   return query(`
     SELECT
       ss.id, ss.exam_id, ss.status, ss.started_at, ss.submitted_at,
       ss.ip_address, ss.device_id, ss.user_agent,
       ss.focus_loss_count, ss.extra_time_minutes,
+      COALESCE(ss.attempt_number, 1) as attempt_number,
+      ss.submit_reason, ss.last_previous_score,
       ss.flag_reason, ss.flagged_at,
       u.id as student_id, u.full_name, u.username,
       sp.student_number, c.class_name,
       e.title as exam_title, e.duration_minutes as exam_duration_minutes,
+      COALESCE(e.passing_score, 75) as passing_score,
       COALESCE(er.total_score, 0) as score,
+      (SELECT id FROM exam_retake_requests err
+        WHERE err.session_id = ss.id AND err.status = 'pending'
+        ORDER BY err.created_at DESC LIMIT 1) as pending_retake_id,
       (SELECT COUNT(*) FROM student_answers sa WHERE sa.session_id = ss.id) as answered_count,
       (SELECT COUNT(*) FROM questions q
        JOIN question_banks qb ON qb.id = q.bank_id
@@ -369,23 +383,33 @@ addRoute("GET", /^\/api\/monitoring\/(?!all$)[^/]+$/, async (req, res) => {
   if (!staffGate(req)) return json(res, NOT_STAFF.payload, NOT_STAFF.status);
   const examId = req.url.match(/^\/api\/monitoring\/([^/]+)$/)![1];
   await ensureFlagColumns();
+  await ensureRetakeSchema();
   const rows = await query(
-    `     SELECT
+    `SELECT
        ss.id, ss.status, ss.started_at, ss.submitted_at,
        ss.ip_address, ss.device_id, ss.user_agent,
        ss.focus_loss_count, ss.extra_time_minutes,
+       COALESCE(ss.attempt_number, 1) as attempt_number,
+       ss.submit_reason, ss.last_previous_score,
        ss.flag_reason, ss.flagged_at,
        u.id as student_id, u.username, u.full_name,
        sp.student_number, sp.class_id, c.class_name, c.grade_level,
        e.duration_minutes as exam_duration_minutes,
+       COALESCE(e.passing_score, 75) as passing_score,
+       COALESCE(er.total_score, 0) as score,
+       (SELECT id FROM exam_retake_requests err
+         WHERE err.session_id = ss.id AND err.status = 'pending'
+         ORDER BY err.created_at DESC LIMIT 1) as pending_retake_id,
        (SELECT COUNT(*) FROM student_answers sa WHERE sa.session_id = ss.id) as answered_count,
        (SELECT COUNT(*) FROM questions q
         JOIN question_banks qb ON qb.id = q.bank_id
-        JOIN exams e ON e.bank_id = qb.id WHERE e.id = ss.exam_id) as total_questions
+        JOIN exams e2 ON e2.bank_id = qb.id WHERE e2.id = ss.exam_id) as total_questions
      FROM student_sessions ss
      JOIN users u ON u.id = ss.student_id
+     JOIN exams e ON e.id = ss.exam_id
      LEFT JOIN student_profiles sp ON sp.user_id = u.id
      LEFT JOIN classes c ON c.id = sp.class_id
+     LEFT JOIN exam_results er ON er.session_id = ss.id
      WHERE ss.exam_id = $1
      ORDER BY ss.started_at NULLS LAST, u.full_name`,
     [examId]

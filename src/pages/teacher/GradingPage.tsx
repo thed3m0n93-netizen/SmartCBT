@@ -15,7 +15,7 @@ import {
 } from "lucide-react";
 import { useI18n } from "../../i18n";
 import { C, S } from "../../styles/tokens";
-import { Btn, Modal, Notice } from "../../components/ui";
+import { Btn, Modal, Notice, controlStyle } from "../../components/ui";
 import { AiProviderActiveBadge } from "../../components/AiProviderWidget";
 import {
   fetchGradingExams,
@@ -28,11 +28,17 @@ import {
   downloadFromBase64,
   gradeExamEssaysWithAi,
   publishExamResults,
+  fetchRetakeRequests,
+  approveExamRetake,
+  rejectExamRetake,
+  grantExamRetake,
   type AnalysisRow,
   type EssayAnswerRow,
   type EssayGradeResult,
   type AiEssayGradeResult,
   type AiEssayBatchGradeResult,
+  type RetakeRequestRow,
+  type RetakeRequestType,
 } from "../../lib/api";
 
 /** Strip HTML tags from rich-text soal content for plain display. */
@@ -69,6 +75,10 @@ interface GradeResult {
   essayMax: number;
   duration: string;
   status: "auto_graded" | "needs_manual" | "complete";
+  passingScore: number;
+  attemptNumber: number;
+  submitReason?: string | null;
+  retakeStatus?: string | null;
 }
 
 interface ItemAnalysis {
@@ -120,6 +130,10 @@ function mapDbResult(row: any): GradeResult {
     essayMax,
     duration: formatDuration(row.started_at, row.submitted_at),
     status,
+    passingScore: Number(row.passing_score ?? 75),
+    attemptNumber: Number(row.attempt_number || 1),
+    submitReason: row.submit_reason ?? null,
+    retakeStatus: row.retake_status ?? null,
   };
 }
 
@@ -188,8 +202,11 @@ export default function GradingPage() {
   const { t } = useI18n();
   const [searchParams] = useSearchParams();
   const initialExamId = searchParams.get("examId") || "";
-  const [activeTab, setActiveTab] = useState<"results" | "essay" | "analysis">("results");
-  const [examOptions, setExamOptions] = useState<{ id: string; title: string; resultsPublished: boolean }[]>([]);
+  const rawTab = searchParams.get("tab");
+  const initialTab: "results" | "essay" | "analysis" | "retakes" =
+    rawTab === "essay" || rawTab === "analysis" || rawTab === "retakes" ? rawTab : "results";
+  const [activeTab, setActiveTab] = useState<"results" | "essay" | "analysis" | "retakes">(initialTab);
+  const [examOptions, setExamOptions] = useState<{ id: string; title: string; resultsPublished: boolean; passingScore: number }[]>([]);
   const [selectedExamId, setSelectedExamId] = useState<string | "">(initialExamId);
   const [publishBusy, setPublishBusy] = useState(false);
   const [publishMsg, setPublishMsg] = useState<{ type: "ok" | "error"; text: string } | null>(null);
@@ -202,6 +219,17 @@ export default function GradingPage() {
   const [sortKey, setSortKey] = useState<"name" | "score" | "class" | "exam" | "status">("score");
   const [results, setResults] = useState<GradeResult[]>([]);
   const [itemAnalysis, setItemAnalysis] = useState<ItemAnalysis[]>([]);
+  const [retakeRequests, setRetakeRequests] = useState<RetakeRequestRow[]>([]);
+  const [retakeFilterStatus, setRetakeFilterStatus] = useState<"all" | "pending" | "approved" | "completed" | "rejected">("all");
+  const [retakeMsg, setRetakeMsg] = useState<{ type: "ok" | "error"; text: string } | null>(null);
+  const [retakeReview, setRetakeReview] = useState<{ request: RetakeRequestRow; mode: "approve" | "reject" } | null>(null);
+  const [retakeReviewNote, setRetakeReviewNote] = useState("");
+  const [retakeExtraMinutes, setRetakeExtraMinutes] = useState("0");
+  const [grantRow, setGrantRow] = useState<GradeResult | null>(null);
+  const [grantType, setGrantType] = useState<RetakeRequestType>("remedial");
+  const [grantReason, setGrantReason] = useState("");
+  const [grantExtraMinutes, setGrantExtraMinutes] = useState("0");
+  const [retakeBusy, setRetakeBusy] = useState(false);
   const [loading, setLoading] = useState(true);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [excelBusy, setExcelBusy] = useState(false);
@@ -246,6 +274,7 @@ export default function GradingPage() {
           id: e.id,
           title: e.title,
           resultsPublished: e.results_published !== false && e.results_published !== 0,
+          passingScore: Number(e.passing_score ?? 75),
         }));
         setExamOptions(options);
         if (options.length > 0) {
@@ -264,7 +293,7 @@ export default function GradingPage() {
     return () => { cancelled = true; };
   }, [initialExamId]);
 
-    // Load results + item analysis + essay answers for the selected exam.
+    // Load results + item analysis + essay answers + retake requests for the selected exam.
   // Returns a cancellation token consumed by the effect's cleanup.
   const loadData = useCallback(
     (sid: string): { cancelled: boolean } => {
@@ -273,15 +302,17 @@ export default function GradingPage() {
       setLoadError(null);
       (async () => {
         try {
-          const [rows, analysisRows, essayRows] = await Promise.all([
+          const [rows, analysisRows, essayRows, retakeRows] = await Promise.all([
             fetchGrading(sid),
             fetchGradingAnalysis(sid),
             fetchExamEssays(sid),
+            fetchRetakeRequests({ examId: sid }).catch(() => [] as RetakeRequestRow[]),
           ]);
           if (token.cancelled) return;
           setResults(rows.map(mapDbResult));
           setItemAnalysis(analysisRows.map(mapDbAnalysis));
           setEssays(essayRows);
+          setRetakeRequests(retakeRows);
           setEssayMsg(null);
         } catch (err: any) {
           if (!token.cancelled)
@@ -394,10 +425,15 @@ export default function GradingPage() {
     return a.name.localeCompare(b.name);
   });
 
+  const selectedExamOption = examOptions.find((exam) => exam.id === selectedExamId);
+  const selectedExamTitle = selectedExamOption?.title ?? t("Exam Results");
+  const selectedExamPublished = selectedExamOption?.resultsPublished !== false;
+  const selectedExamKkm = selectedExamOption?.passingScore ?? 75;
+
   const avgScore = results.length ? Math.round(results.reduce((a, r) => a + r.score, 0) / results.length) : 0;
   const highest = results.length ? Math.max(...results.map((r) => r.score)) : 0;
   const lowest = results.length ? Math.min(...results.map((r) => r.score)) : 0;
-  const passing = results.filter((r) => r.score >= 70).length;
+  const passing = results.filter((r) => r.score >= selectedExamKkm).length;
 
   const uniqueEssayClassNames = Array.from(
     new Set(
@@ -429,7 +465,93 @@ export default function GradingPage() {
     return a.full_name.localeCompare(b.full_name);
   });
 
+  const pendingRetakesCount = retakeRequests.filter((r) => r.status === "pending").length;
+  const filteredRetakeRequests = retakeRequests.filter((r) =>
+    retakeFilterStatus === "all" ? true : r.status === retakeFilterStatus,
+  );
 
+  const openRetakeReview = (request: RetakeRequestRow, mode: "approve" | "reject") => {
+    setRetakeMsg(null);
+    setRetakeReview({ request, mode });
+    setRetakeReviewNote("");
+    setRetakeExtraMinutes("0");
+  };
+
+  const handleConfirmRetakeReview = async () => {
+    if (!retakeReview || !selectedExamId) return;
+    setRetakeBusy(true);
+    setRetakeMsg(null);
+    try {
+      if (retakeReview.mode === "approve") {
+        await approveExamRetake(retakeReview.request.id, {
+          reviewNote: retakeReviewNote.trim() || undefined,
+          extraTimeMinutes: Math.max(0, Number(retakeExtraMinutes) || 0),
+        });
+        setRetakeMsg({
+          type: "ok",
+          text: t("Permohonan ulangi ujian \"{name}\" disetujui. Sesi siswa telah dibuka kembali.", {
+            name: retakeReview.request.student_name ?? "siswa",
+          }),
+        });
+      } else {
+        await rejectExamRetake(retakeReview.request.id, {
+          reviewNote: retakeReviewNote.trim() || undefined,
+        });
+        setRetakeMsg({
+          type: "ok",
+          text: t("Permohonan ulangi ujian \"{name}\" ditolak.", {
+            name: retakeReview.request.student_name ?? "siswa",
+          }),
+        });
+      }
+      setRetakeReview(null);
+      loadData(selectedExamId);
+    } catch (err: any) {
+      setRetakeMsg({ type: "error", text: err?.message || t("Gagal memproses permohonan ulangi ujian.") });
+    } finally {
+      setRetakeBusy(false);
+    }
+  };
+
+  const openGrantRetakeModal = (row: GradeResult) => {
+    const autoSubmitted =
+      row.submitReason === "time_up" ||
+      row.submitReason === "anticheat" ||
+      row.submitReason === "force_submit";
+    setRetakeMsg(null);
+    setGrantRow(row);
+    setGrantType(autoSubmitted ? "technical_issue" : "remedial");
+    setGrantReason(
+      autoSubmitted
+        ? t("Kendala teknis / submit otomatis saat ujian")
+        : t("Kesempatan remidial / ulangi ujian (nilai di bawah KKM)"),
+    );
+    setGrantExtraMinutes("0");
+  };
+
+  const handleConfirmGrantRetake = async () => {
+    if (!grantRow || !selectedExamId) return;
+    setRetakeBusy(true);
+    setRetakeMsg(null);
+    try {
+      await grantExamRetake({
+        sessionId: grantRow.id,
+        requestType: grantType,
+        reason: grantReason.trim() || undefined,
+        extraTimeMinutes: Math.max(0, Number(grantExtraMinutes) || 0),
+      });
+      setRetakeMsg({
+        type: "ok",
+        text: t("Kesempatan ulangi ujian untuk \"{name}\" telah dibuka.", { name: grantRow.name }),
+      });
+      setGrantRow(null);
+      loadData(selectedExamId);
+    } catch (err: any) {
+      setRetakeMsg({ type: "error", text: err?.message || t("Gagal membuka kesempatan ulangi ujian.") });
+    } finally {
+      setRetakeBusy(false);
+    }
+  };
 
   const distribution = [
     { label: "A (90–100)", count: results.filter((r) => r.score >= 90).length, color: "#059669" },
@@ -439,10 +561,6 @@ export default function GradingPage() {
     { label: "E (<60)", count: results.filter((r) => r.score < 60).length, color: "#94a3b8" },
   ];
   const maxCount = Math.max(...distribution.map((d) => d.count), 1);
-
-  const selectedExamOption = examOptions.find((exam) => exam.id === selectedExamId);
-  const selectedExamTitle = selectedExamOption?.title ?? t("Exam Results");
-  const selectedExamPublished = selectedExamOption?.resultsPublished !== false;
 
   const togglePublishResults = async () => {
     if (!selectedExamId || !selectedExamOption) return;
@@ -590,6 +708,7 @@ export default function GradingPage() {
       </div>
 
       {publishMsg && <Notice type={publishMsg.type}>{publishMsg.text}</Notice>}
+      {retakeMsg && <Notice type={retakeMsg.type}>{retakeMsg.text}</Notice>}
 
       {/* Excel export error */}
       {excelError && (
@@ -605,10 +724,10 @@ export default function GradingPage() {
       {/* Stats row */}
       <div className="grid grid-cols-2 md:grid-cols-4 gap-3 sm:gap-4">
         {[
-          { label: t("Class Average"), value: avgScore, suffix: "/100", color: avgScore >= 75 ? C.ok.main : C.warn.main },
+          { label: t("Class Average"), value: avgScore, suffix: "/100", color: avgScore >= selectedExamKkm ? C.ok.main : C.warn.main },
           { label: t("Highest Score"), value: highest, suffix: "/100", color: C.brand.dark },
           { label: t("Lowest Score"), value: lowest, suffix: "/100", color: C.danger.text },
-          { label: t("Pass Rate"), value: passing, suffix: `/${results.length}`, color: results.length > 0 && passing / results.length >= 0.8 ? C.ok.main : C.warn.main },
+          { label: `${t("Pass Rate")} (KKM ${selectedExamKkm})`, value: passing, suffix: `/${results.length}`, color: results.length > 0 && passing / results.length >= 0.8 ? C.ok.main : C.warn.main },
         ].map((s) => (
           <div
             key={s.label}
@@ -647,20 +766,26 @@ export default function GradingPage() {
 
       {/* Tabs */}
       <div className="flex gap-1 rounded-xl p-1 overflow-x-auto max-w-full w-fit" style={{ background: C.base.surfaceSoft, border: `1px solid ${C.base.border}` }}>
-        {(["results", "essay", "analysis"] as const).map((tab) => {
+        {(["results", "essay", "analysis", "retakes"] as const).map((tab) => {
           const active = activeTab === tab;
           return (
             <button
               key={tab}
               onClick={() => setActiveTab(tab)}
-              className="px-4 py-2 rounded-lg text-xs sm:text-sm font-medium capitalize transition-all whitespace-nowrap min-h-[38px]"
+              className="px-4 py-2 rounded-lg text-xs sm:text-sm font-medium transition-all whitespace-nowrap min-h-[38px]"
               style={{
                 background: active ? C.base.surface : "transparent",
                 color: active ? C.base.text : C.base.textMuted,
                 boxShadow: active ? S.control : "none",
               }}
             >
-              {tab === "results" ? t("All Results") : tab === "essay" ? t("Manual Grading") : t("Item Analysis (Analis Butir)")}
+              {tab === "results"
+                ? t("All Results")
+                : tab === "essay"
+                  ? t("Manual Grading")
+                  : tab === "analysis"
+                    ? t("Item Analysis (Analis Butir)")
+                    : `${t("Permintaan Remidial")}${pendingRetakesCount > 0 ? ` (${pendingRetakesCount})` : ""}`}
             </button>
           );
         })}
@@ -787,6 +912,7 @@ export default function GradingPage() {
                       <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide" style={{ color: C.base.textMuted }}>{t("Essay")}</th>
                       <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide" style={{ color: C.base.textMuted }}>{t("Duration")}</th>
                       <th className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide" style={{ color: C.base.textMuted }}>{t("Status")}</th>
+                      <th className="px-4 py-3 text-right text-xs font-semibold uppercase tracking-wide" style={{ color: C.base.textMuted }}>{t("Aksi")}</th>
                     </tr>
                   </thead>
                   <tbody className="divide-y" style={{ background: C.base.surface, borderColor: C.base.borderLight }}>
@@ -797,20 +923,23 @@ export default function GradingPage() {
                         </td>
                         <td className="px-4 py-3.5">
                           <div className="text-sm font-medium" style={{ color: C.base.text }}>{r.name}</div>
-                          <div className="text-xs" style={{ color: C.base.textFaint, fontFamily: "var(--font-mono)" }}>{r.nis}</div>
+                          <div className="text-xs tabular-nums" style={{ color: C.base.textFaint, fontFamily: "var(--font-mono)" }}>
+                            {r.nis}
+                            {r.attemptNumber > 1 ? ` · #${r.attemptNumber}` : ""}
+                          </div>
                         </td>
                         <td className="px-4 py-3.5">
                           <div className="flex items-center gap-3">
                             <span
                               className="text-lg font-bold tabular-nums"
                               style={{
-                                color: r.score >= 90 ? C.ok.main : r.score >= 70 ? C.base.text : C.danger.text,
+                                color: r.score >= 90 ? C.ok.main : r.score >= r.passingScore ? C.base.text : C.danger.text,
                                 fontFamily: "var(--font-serif)",
                               }}
                             >
                               {r.score}
                             </span>
-                            <ScoreBar value={r.score} color={r.score >= 90 ? C.ok.main : r.score >= 70 ? C.brand.main : C.danger.main} />
+                            <ScoreBar value={r.score} color={r.score >= 90 ? C.ok.main : r.score >= r.passingScore ? C.brand.main : C.danger.main} />
                           </div>
                         </td>
                         <td className="px-4 py-3.5">
@@ -840,6 +969,12 @@ export default function GradingPage() {
                             {r.status === "complete" ? <Check className="w-3 h-3" /> : <Flag className="w-3 h-3" />}
                             {r.status === "complete" ? t("Graded") : t("Manual Needed")}
                           </span>
+                        </td>
+                        <td className="px-4 py-3.5 text-right whitespace-nowrap">
+                          <Btn size="sm" variant="amber" onClick={() => openGrantRetakeModal(r)}>
+                            <RotateCcw className="w-3.5 h-3.5" />
+                            {t("Ulangi Ujian")}
+                          </Btn>
                         </td>
                       </tr>
                     ))}
@@ -1129,6 +1264,108 @@ export default function GradingPage() {
         </div>
       )}
 
+      {/* Retake & remedial approval queue */}
+      {activeTab === "retakes" && (
+        <div className="space-y-4">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <p className="text-xs sm:text-sm" style={{ color: C.base.textMuted }}>
+              {t("Tinjau pengajuan ulangi ujian / remidial dari siswa atau berikan kesempatan ulangi ujian langsung dari daftar nilai.")}
+            </p>
+            <select
+              value={retakeFilterStatus}
+              onChange={(e) => setRetakeFilterStatus(e.target.value as any)}
+              className="px-3 py-2 rounded-xl text-sm outline-none"
+              style={controlStyle}
+            >
+              <option value="all">{t("Semua Status")}</option>
+              <option value="pending">{t("Menunggu Persetujuan")}</option>
+              <option value="approved">{t("Disetujui (Belum Dikerjakan)")}</option>
+              <option value="completed">{t("Selesai Diulang")}</option>
+              <option value="rejected">{t("Ditolak")}</option>
+            </select>
+          </div>
+
+          {filteredRetakeRequests.length === 0 ? (
+            <div
+              className="rounded-2xl p-8 text-center text-sm"
+              style={{ background: C.base.surface, border: `1px solid ${C.base.border}`, color: C.base.textMuted }}
+            >
+              {t("Belum ada permintaan ulangi ujian / remidial untuk ujian ini.")}
+            </div>
+          ) : (
+            <div className="space-y-2.5">
+              {filteredRetakeRequests.map((reqRow) => {
+                const statusColor =
+                  reqRow.status === "pending"
+                    ? { bg: C.warn.bg, text: C.warn.dark, label: t("Menunggu") }
+                    : reqRow.status === "approved"
+                      ? { bg: C.brand.bg, text: C.brand.dark, label: t("Disetujui") }
+                      : reqRow.status === "completed"
+                        ? { bg: C.ok.bg, text: C.ok.dark, label: t("Selesai Diulang") }
+                        : { bg: C.danger.bgLight, text: C.danger.text, label: t("Ditolak") };
+                return (
+                  <div
+                    key={reqRow.id}
+                    className="cbt-card rounded-2xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3"
+                    style={{ background: C.base.surface, border: `1px solid ${C.base.border}`, boxShadow: S.card }}
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-sm" style={{ color: C.base.text }}>
+                          {reqRow.student_name ?? "—"}
+                        </span>
+                        <span className="text-xs tabular-nums" style={{ color: C.base.textFaint, fontFamily: "var(--font-mono)" }}>
+                          {reqRow.student_number ?? reqRow.student_username ?? "—"} · {reqRow.class_name ?? "—"}
+                        </span>
+                        <span
+                          className="text-[11px] font-semibold px-2 py-0.5 rounded-full"
+                          style={{ background: statusColor.bg, color: statusColor.text }}
+                        >
+                          {statusColor.label}
+                        </span>
+                      </div>
+                      <div className="text-xs tabular-nums" style={{ color: C.base.textMuted }}>
+                        {reqRow.request_type === "technical_issue"
+                          ? t("Kendala Teknis / Submit Otomatis")
+                          : reqRow.request_type === "retake"
+                            ? t("Ujian Ulang")
+                            : t("Remidial")}
+                        {" · "}
+                        {t("Percobaan ke-{n}", { n: Number(reqRow.attempt_number || 1) })}
+                        {reqRow.previous_score != null ? ` · ${t("Nilai sebelumnya")}: ${Math.round(Number(reqRow.previous_score))}/100` : ""}
+                        {reqRow.current_score != null && reqRow.status === "completed"
+                          ? ` · ${t("Nilai terbaru")}: ${Math.round(Number(reqRow.current_score))}/100`
+                          : ""}
+                      </div>
+                      <div className="text-xs" style={{ color: C.base.textBody }}>
+                        “{reqRow.reason}”
+                      </div>
+                      {reqRow.review_note && (
+                        <div className="text-xs" style={{ color: C.base.textFaint }}>
+                          {t("Catatan peninjau")}: {reqRow.review_note}
+                        </div>
+                      )}
+                    </div>
+                    {reqRow.status === "pending" && (
+                      <div className="flex items-center gap-2 shrink-0">
+                        <Btn size="sm" variant="primary" onClick={() => openRetakeReview(reqRow, "approve")}>
+                          <Check className="w-3.5 h-3.5" />
+                          {t("Setujui")}
+                        </Btn>
+                        <Btn size="sm" variant="danger" onClick={() => openRetakeReview(reqRow, "reject")}>
+                          <X className="w-3.5 h-3.5" />
+                          {t("Tolak")}
+                        </Btn>
+                      </div>
+                    )}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </div>
+      )}
+
       {printPreviewOpen && (
         <Modal
           title={t("Pratinjau Laporan Hasil Ujian (PDF)")}
@@ -1210,6 +1447,161 @@ export default function GradingPage() {
                   ))}
                 </tbody>
               </table>
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {retakeReview && (
+        <Modal
+          title={
+            retakeReview.mode === "approve"
+              ? t("Setujui Ulangi Ujian / Remidial")
+              : t("Tolak Permohonan Ulangi Ujian")
+          }
+          onClose={() => !retakeBusy && setRetakeReview(null)}
+          dismissable={!retakeBusy}
+          actions={
+            <>
+              <Btn onClick={() => setRetakeReview(null)} disabled={retakeBusy} style={{ flex: 1 }}>
+                {t("Batal")}
+              </Btn>
+              <Btn
+                variant={retakeReview.mode === "approve" ? "primary" : "danger"}
+                onClick={handleConfirmRetakeReview}
+                disabled={retakeBusy}
+                style={{ flex: 1 }}
+              >
+                {retakeBusy
+                  ? t("Memproses…")
+                  : retakeReview.mode === "approve"
+                    ? t("Setujui & Buka Sesi")
+                    : t("Tolak Permohonan")}
+              </Btn>
+            </>
+          }
+        >
+          <div className="space-y-3">
+            <div className="text-xs leading-relaxed" style={{ color: C.base.textMuted }}>
+              <strong style={{ color: C.base.text }}>{retakeReview.request.student_name}</strong>
+              {retakeReview.request.previous_score != null
+                ? ` · ${t("Nilai sebelumnya")}: ${Math.round(Number(retakeReview.request.previous_score))}/100`
+                : ""}
+            </div>
+            <div
+              className="rounded-xl px-3 py-2 text-xs"
+              style={{ background: C.base.surfaceMuted, border: `1px solid ${C.base.border}`, color: C.base.textBody }}
+            >
+              {retakeReview.request.reason}
+            </div>
+            {retakeReview.mode === "approve" && (
+              <div>
+                <label className="block text-xs font-medium mb-1.5" style={{ color: C.base.textBody }}>
+                  {t("Tambahan Waktu (Opsional)")}
+                </label>
+                <select
+                  value={retakeExtraMinutes}
+                  onChange={(e) => setRetakeExtraMinutes(e.target.value)}
+                  disabled={retakeBusy}
+                  className="w-full px-3 py-2 rounded-xl text-sm outline-none"
+                  style={controlStyle}
+                >
+                  <option value="0">{t("Sesuai durasi ujian standar")}</option>
+                  <option value="5">+5 {t("menit")}</option>
+                  <option value="10">+10 {t("menit")}</option>
+                  <option value="15">+15 {t("menit")}</option>
+                  <option value="30">+30 {t("menit")}</option>
+                </select>
+              </div>
+            )}
+            <div>
+              <label className="block text-xs font-medium mb-1.5" style={{ color: C.base.textBody }}>
+                {t("Catatan Guru / Admin (Opsional)")}
+              </label>
+              <textarea
+                rows={2}
+                maxLength={500}
+                value={retakeReviewNote}
+                onChange={(e) => setRetakeReviewNote(e.target.value)}
+                disabled={retakeBusy}
+                placeholder={t("Catatan untuk siswa…")}
+                className="w-full px-3 py-2 rounded-xl text-sm outline-none resize-none"
+                style={controlStyle}
+              />
+            </div>
+          </div>
+        </Modal>
+      )}
+
+      {grantRow && (
+        <Modal
+          title={t("Berikan Ulangi Ujian / Remidial")}
+          onClose={() => !retakeBusy && setGrantRow(null)}
+          dismissable={!retakeBusy}
+          actions={
+            <>
+              <Btn onClick={() => setGrantRow(null)} disabled={retakeBusy} style={{ flex: 1 }}>
+                {t("Batal")}
+              </Btn>
+              <Btn variant="primary" onClick={handleConfirmGrantRetake} disabled={retakeBusy} style={{ flex: 1 }}>
+                <RotateCcw className="w-3.5 h-3.5" />
+                {retakeBusy ? t("Memproses…") : t("Buka Ulangi Ujian")}
+              </Btn>
+            </>
+          }
+        >
+          <div className="space-y-3">
+            <div className="text-xs leading-relaxed" style={{ color: C.base.textMuted }}>
+              <strong style={{ color: C.base.text }}>{grantRow.name}</strong>
+              {` · ${t("Nilai")}: ${grantRow.score}/100 (KKM ${grantRow.passingScore})`}
+            </div>
+            <div>
+              <label className="block text-xs font-medium mb-1.5" style={{ color: C.base.textBody }}>
+                {t("Kategori")}
+              </label>
+              <select
+                value={grantType}
+                onChange={(e) => setGrantType(e.target.value as RetakeRequestType)}
+                disabled={retakeBusy}
+                className="w-full px-3 py-2 rounded-xl text-sm outline-none"
+                style={controlStyle}
+              >
+                <option value="remedial">{t("Remidial")}</option>
+                <option value="technical_issue">{t("Kendala Teknis / Submit Otomatis")}</option>
+                <option value="retake">{t("Ujian Ulang")}</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium mb-1.5" style={{ color: C.base.textBody }}>
+                {t("Tambahan Waktu (Opsional)")}
+              </label>
+              <select
+                value={grantExtraMinutes}
+                onChange={(e) => setGrantExtraMinutes(e.target.value)}
+                disabled={retakeBusy}
+                className="w-full px-3 py-2 rounded-xl text-sm outline-none"
+                style={controlStyle}
+              >
+                <option value="0">{t("Sesuai durasi ujian standar")}</option>
+                <option value="5">+5 {t("menit")}</option>
+                <option value="10">+10 {t("menit")}</option>
+                <option value="15">+15 {t("menit")}</option>
+                <option value="30">+30 {t("menit")}</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium mb-1.5" style={{ color: C.base.textBody }}>
+                {t("Alasan / Catatan")}
+              </label>
+              <textarea
+                rows={2}
+                maxLength={500}
+                value={grantReason}
+                onChange={(e) => setGrantReason(e.target.value)}
+                disabled={retakeBusy}
+                className="w-full px-3 py-2 rounded-xl text-sm outline-none resize-none"
+                style={controlStyle}
+              />
             </div>
           </div>
         </Modal>

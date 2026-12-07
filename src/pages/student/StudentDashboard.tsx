@@ -19,6 +19,7 @@ import {
   KeyRound,
   Pencil,
   PlayCircle,
+  RotateCcw,
   ShieldCheck,
   Trash2,
   WifiOff,
@@ -27,7 +28,7 @@ import {
 import { useAuth } from "../../app/AuthContext";
 import { useI18n } from "../../i18n";
 import { C, S, alpha } from "../../styles/tokens";
-import { Btn, Modal } from "../../components/ui";
+import { Btn, Modal, Notice, controlStyle } from "../../components/ui";
 import PwaInstallBanner from "../../components/PwaInstallBanner";
 import NewsSlider from "../../components/NewsSlider";
 import {
@@ -63,12 +64,14 @@ import {
   deleteUpload,
   fetchLearningModules,
   fetchAssignments,
+  requestExamRetake,
   type SubjectRow,
   type StudentProfileData,
   type UploadRow,
   type NewsRow,
   type LearningModuleRow,
   type AssignmentRow,
+  type RetakeRequestType,
 } from "../../lib/api";
 
 interface UpcomingExam {
@@ -82,10 +85,16 @@ interface UpcomingExam {
   sebRequired: boolean;
   status: "open" | "upcoming";
   tokenRequired: boolean;
+  passingScore: number;
+  attemptNumber: number;
+  isRetake: boolean;
+  lastPreviousScore: number | null;
+  retakeReviewNote: string | null;
 }
 
 interface CompletedExam {
   id: string;
+  sessionId: string | null;
   title: string;
   subject: string;
   date: string;
@@ -97,6 +106,11 @@ interface CompletedExam {
   duration: string;
   grade: string;
   resultsPublished: boolean;
+  passingScore: number;
+  attemptNumber: number;
+  submitReason: string | null;
+  retakeStatus: string | null;
+  retakeReviewNote: string | null;
 }
 
 function gradeFromScore(score: number): string {
@@ -119,6 +133,8 @@ function mapUpcoming(row: any): UpcomingExam {
   const now = Date.now();
   const start = new Date(row.start_time).getTime();
   const end = new Date(row.end_time).getTime();
+  const attemptNumber = Number(row.attempt_number || 1);
+  const isRetake = !!row.is_retake || attemptNumber > 1;
   return {
     id: row.id,
     title: row.title,
@@ -128,8 +144,13 @@ function mapUpcoming(row: any): UpcomingExam {
     duration: Number(row.duration_minutes) || 0,
     questionCount: Number(row.question_count) || 0,
     sebRequired: !!row.seb_required,
-    status: now >= start && now <= end ? "open" : "upcoming",
+    status: isRetake || (now >= start && now <= end) ? "open" : "upcoming",
     tokenRequired: !!row.is_token_active,
+    passingScore: Number(row.passing_score ?? 75),
+    attemptNumber,
+    isRetake,
+    lastPreviousScore: row.last_previous_score != null ? Number(row.last_previous_score) : null,
+    retakeReviewNote: row.retake_review_note ?? null,
   };
 }
 
@@ -139,6 +160,7 @@ function mapCompleted(row: any): CompletedExam {
   const score = resultsPublished ? Math.round(Number(row.total_score) || 0) : 0;
   return {
     id: row.id,
+    sessionId: row.session_id ?? null,
     title: row.title,
     subject: row.subject_name ?? "Umum",
     date: new Date(row.submitted_at ?? row.generated_at ?? row.start_time).toLocaleDateString("id-ID", { day: "numeric", month: "short" }),
@@ -150,6 +172,11 @@ function mapCompleted(row: any): CompletedExam {
     duration: formatDuration(row.started_at, row.submitted_at),
     grade: resultsPublished ? gradeFromScore(score) : "—",
     resultsPublished,
+    passingScore: Number(row.passing_score ?? 75),
+    attemptNumber: Number(row.attempt_number || 1),
+    submitReason: row.submit_reason ?? null,
+    retakeStatus: row.retake_status ?? null,
+    retakeReviewNote: row.retake_review_note ?? null,
   };
 }
 
@@ -213,10 +240,30 @@ export default function StudentDashboard() {
   const [deleteConfirmFile, setDeleteConfirmFile] = useState<UploadRow | null>(null);
   const [deleteFileBusy, setDeleteFileBusy] = useState(false);
 
+  // Retake / remedial request state
+  const [retakeModalExam, setRetakeModalExam] = useState<CompletedExam | null>(null);
+  const [retakeType, setRetakeType] = useState<RetakeRequestType>("remedial");
+  const [retakeReason, setRetakeReason] = useState("");
+  const [retakeBusy, setRetakeBusy] = useState(false);
+  const [retakeError, setRetakeError] = useState<string | null>(null);
+  const [retakeNotice, setRetakeNotice] = useState<string | null>(null);
+
   const filesTable = useDataTable(myFiles, {
     pageSize: 8,
     pageSizeOptions: [8, 16, 32],
   });
+
+  const refreshDashboardLists = async () => {
+    const data = await fetchStudentDashboard(studentId);
+    setUpcoming((data.upcoming ?? []).map(mapUpcoming));
+    setCompleted((data.completed ?? []).map(mapCompleted));
+    if (data.profile?.full_name) setStudentName(data.profile.full_name);
+    if (data.profile?.class_name) {
+      const gl = String(data.profile.grade_level ?? "").trim();
+      const cn = String(data.profile.class_name).trim();
+      setClassName(gl && !cn.toUpperCase().startsWith(gl.toUpperCase()) ? `${gl} ${cn}` : cn);
+    }
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -402,6 +449,46 @@ export default function StudentDashboard() {
     } finally {
       setProfileSaving(false);
       if (fileInputRef.current) fileInputRef.current.value = "";
+    }
+  };
+
+  const openRetakeModal = (exam: CompletedExam) => {
+    const autoSubmitted =
+      exam.submitReason === "time_up" ||
+      exam.submitReason === "anticheat" ||
+      exam.submitReason === "force_submit";
+    setRetakeModalExam(exam);
+    setRetakeType(autoSubmitted ? "technical_issue" : "remedial");
+    setRetakeReason("");
+    setRetakeError(null);
+  };
+
+  const handleSubmitRetakeRequest = async () => {
+    if (!retakeModalExam) return;
+    if (!retakeReason.trim()) {
+      setRetakeError(t("Tuliskan alasan pengajuan ulangi ujian atau kendala yang dialami."));
+      return;
+    }
+    setRetakeBusy(true);
+    setRetakeError(null);
+    try {
+      await requestExamRetake({
+        sessionId: retakeModalExam.sessionId ?? undefined,
+        examId: retakeModalExam.id,
+        requestType: retakeType,
+        reason: retakeReason.trim(),
+      });
+      await refreshDashboardLists();
+      setRetakeNotice(
+        t("Permohonan ulangi ujian untuk \"{title}\" telah dikirim. Menunggu persetujuan Guru/Admin.", {
+          title: retakeModalExam.title,
+        }),
+      );
+      setRetakeModalExam(null);
+    } catch (err: any) {
+      setRetakeError(err?.message || t("Gagal mengirim permohonan ulangi ujian."));
+    } finally {
+      setRetakeBusy(false);
     }
   };
 
@@ -1004,13 +1091,25 @@ export default function StudentDashboard() {
                         className="font-semibold"
                         style={{ color: exam.status === "open" ? C.ok.dark : C.brand.dark }}
                       >
-                        {exam.status === "open" ? t("Open Now") : t("Upcoming")}
+                        {exam.isRetake
+                          ? t("Ulangi Ujian · Percobaan ke-{n}", { n: exam.attemptNumber })
+                          : exam.status === "open"
+                            ? t("Open Now")
+                            : t("Upcoming")}
                       </span>
                     </div>
                     <h3 className="font-semibold text-sm sm:text-base" style={{ color: C.base.text }}>{exam.title}</h3>
                     <div className="text-xs sm:text-sm mt-1 tabular-nums" style={{ color: C.base.textMuted }}>
-                      {exam.date} · {exam.startTime} · {exam.duration} min · {exam.questionCount} questions
+                      {exam.date} · {exam.startTime} · {exam.duration} min · {exam.questionCount} questions · KKM {exam.passingScore}
                     </div>
+                    {exam.isRetake && (exam.lastPreviousScore != null || exam.retakeReviewNote) && (
+                      <div className="text-xs mt-1.5" style={{ color: C.warn.dark }}>
+                        {exam.lastPreviousScore != null
+                          ? `${t("Nilai sebelumnya")}: ${Math.round(exam.lastPreviousScore)}`
+                          : t("Kesempatan ulangi ujian disetujui")}
+                        {exam.retakeReviewNote ? ` · ${exam.retakeReviewNote}` : ""}
+                      </div>
+                    )}
                   </div>
                 </div>
 
@@ -1063,7 +1162,7 @@ export default function StudentDashboard() {
                             className="inline-flex items-center justify-center gap-1.5 px-5 py-2.5 rounded-xl text-sm font-semibold hover:opacity-95 disabled:opacity-60 transition-all min-h-[46px] active:scale-[0.98] whitespace-nowrap"
                             style={{ background: C.ok.main, color: "#FFFFFF", boxShadow: S.btnSuccess }}
                           >
-                            {tokenCheckingId === exam.id ? t("Memeriksa…") : t("Start Exam")}
+                            {tokenCheckingId === exam.id ? t("Memeriksa…") : exam.isRetake ? t("Mulai Ulangi Ujian") : t("Start Exam")}
                             <ArrowRight size={15} />
                           </button>
                         </div>
@@ -1080,7 +1179,7 @@ export default function StudentDashboard() {
                         className="w-full inline-flex items-center justify-center gap-2 py-3 rounded-xl text-sm font-semibold hover:opacity-95 transition-all min-h-[46px] active:scale-[0.99]"
                         style={{ background: C.ok.main, color: "#FFFFFF", boxShadow: S.btnSuccess }}
                       >
-                        {t("Start Exam")}
+                        {exam.isRetake ? t("Mulai Ulangi Ujian") : t("Start Exam")}
                         <ArrowRight size={15} />
                       </button>
                     )}
@@ -1152,6 +1251,7 @@ export default function StudentDashboard() {
               <ArrowRight size={12} />
             </button>
           </div>
+          {retakeNotice && <Notice type="ok">{retakeNotice}</Notice>}
           {completed.length === 0 && (
             <div className="rounded-2xl p-6 text-center" style={{ background: C.base.surface, border: `1px dashed ${C.base.dashed}` }}>
               <div className="inline-flex w-11 h-11 rounded-xl items-center justify-center mb-2.5" style={{ background: C.base.surfaceSoft, color: C.base.textFaint }}>
@@ -1163,6 +1263,15 @@ export default function StudentDashboard() {
           )}
           {completed.map((exam) => {
             const gColor = gradeColor[exam.grade] ?? C.brand.main;
+            const belowKkm = exam.resultsPublished && exam.score < exam.passingScore;
+            const autoSubmitted =
+              exam.submitReason === "time_up" ||
+              exam.submitReason === "anticheat" ||
+              exam.submitReason === "force_submit";
+            const canRequestRetake =
+              exam.retakeStatus !== "pending" &&
+              exam.retakeStatus !== "approved" &&
+              (belowKkm || autoSubmitted || exam.retakeStatus === "rejected");
             return (
               <div
                 key={exam.id}
@@ -1172,7 +1281,10 @@ export default function StudentDashboard() {
                 <div className="flex items-start justify-between gap-2 mb-2">
                   <div className="min-w-0">
                     <div className="font-semibold text-sm truncate" style={{ color: C.base.text }}>{exam.title}</div>
-                    <div className="text-xs" style={{ color: C.base.textMuted }}>{exam.subject} · {exam.date}</div>
+                    <div className="text-xs tabular-nums" style={{ color: C.base.textMuted }}>
+                      {exam.subject} · {exam.date}
+                      {exam.attemptNumber > 1 ? ` · ${t("Percobaan ke-{n}", { n: exam.attemptNumber })}` : ""}
+                    </div>
                   </div>
                   {exam.resultsPublished ? (
                     <div
@@ -1198,8 +1310,8 @@ export default function StudentDashboard() {
                         {exam.score}
                         <span className="text-sm font-normal" style={{ color: C.base.textFaint }}>/100</span>
                       </div>
-                      <div className="text-xs tabular-nums" style={{ color: C.base.textMuted }}>
-                        Rank #{exam.rank}/{exam.totalStudents}
+                      <div className="text-xs tabular-nums" style={{ color: belowKkm ? C.warn.dark : C.ok.dark }}>
+                        KKM {exam.passingScore} · {belowKkm ? t("Di bawah KKM") : t("Memenuhi KKM")}
                       </div>
                     </div>
 
@@ -1208,7 +1320,7 @@ export default function StudentDashboard() {
                         className="h-full rounded-full transition-all"
                         style={{
                           width: `${exam.score}%`,
-                          background: exam.score >= 85 ? C.ok.main : exam.score >= 70 ? C.brand.main : C.warn.main,
+                          background: exam.score >= 85 ? C.ok.main : exam.score >= exam.passingScore ? C.brand.main : C.warn.main,
                         }}
                       />
                     </div>
@@ -1233,6 +1345,49 @@ export default function StudentDashboard() {
                     <div className="flex items-center gap-1 text-xs tabular-nums" style={{ color: C.base.textFaint }}>
                       <Clock size={12} /> {exam.duration}
                     </div>
+                  </div>
+                )}
+
+                {autoSubmitted && (
+                  <div className="mt-2.5 text-xs" style={{ color: C.warn.dark }}>
+                    {exam.submitReason === "time_up"
+                      ? t("Ujian disubmit otomatis karena waktu habis.")
+                      : exam.submitReason === "anticheat"
+                        ? t("Ujian disubmit otomatis akibat pelanggaran batas fokus/keamanan.")
+                        : t("Ujian disubmit oleh pengawas / sistem.")}
+                  </div>
+                )}
+
+                {exam.retakeStatus === "pending" && (
+                  <div
+                    className="mt-2.5 rounded-xl px-3 py-2 text-xs"
+                    style={{ background: C.warn.bg, color: C.warn.dark, border: `1px solid ${C.warn.border}` }}
+                  >
+                    {t("Permohonan ulangi ujian sedang menunggu persetujuan Guru/Admin.")}
+                  </div>
+                )}
+
+                {exam.retakeStatus === "rejected" && (
+                  <div
+                    className="mt-2.5 rounded-xl px-3 py-2 text-xs"
+                    style={{ background: C.danger.bgLight, color: C.danger.text, border: `1px solid ${C.danger.border}` }}
+                  >
+                    {t("Permohonan ulangi ujian ditolak.")}
+                    {exam.retakeReviewNote ? ` ${exam.retakeReviewNote}` : ""}
+                  </div>
+                )}
+
+                {canRequestRetake && (
+                  <div className="mt-3 pt-2.5 border-t" style={{ borderColor: C.base.borderLight }}>
+                    <Btn
+                      size="sm"
+                      variant="amber"
+                      onClick={() => openRetakeModal(exam)}
+                      style={{ width: "100%" }}
+                    >
+                      <RotateCcw size={13} />
+                      {t("Ajukan Ulangi Ujian / Remidial")}
+                    </Btn>
                   </div>
                 )}
               </div>
@@ -1397,6 +1552,75 @@ export default function StudentDashboard() {
             style={{ background: C.base.surfaceMuted, border: `1px solid ${C.base.border}`, color: C.base.text }}
           >
             {deleteConfirmFile.file_name}
+          </div>
+        </Modal>
+      )}
+
+      {retakeModalExam && (
+        <Modal
+          title={t("Ajukan Ulangi Ujian / Remidial")}
+          onClose={() => !retakeBusy && setRetakeModalExam(null)}
+          dismissable={!retakeBusy}
+          actions={
+            <>
+              <Btn
+                onClick={() => setRetakeModalExam(null)}
+                disabled={retakeBusy}
+                style={{ flex: 1 }}
+              >
+                {t("Batal")}
+              </Btn>
+              <Btn
+                variant="primary"
+                onClick={handleSubmitRetakeRequest}
+                disabled={retakeBusy}
+                style={{ flex: 1 }}
+              >
+                <RotateCcw size={14} />
+                {retakeBusy ? t("Mengirim…") : t("Kirim Permohonan")}
+              </Btn>
+            </>
+          }
+        >
+          <div className="space-y-3">
+            <div className="text-xs leading-relaxed" style={{ color: C.base.textMuted }}>
+              <strong style={{ color: C.base.text }}>{retakeModalExam.title}</strong>
+              {retakeModalExam.resultsPublished
+                ? ` · ${t("Nilai")}: ${retakeModalExam.score}/100 (KKM ${retakeModalExam.passingScore})`
+                : ""}
+            </div>
+            <div>
+              <label className="block text-xs font-medium mb-1.5" style={{ color: C.base.textBody }}>
+                {t("Kategori Pengajuan")}
+              </label>
+              <select
+                value={retakeType}
+                onChange={(e) => setRetakeType(e.target.value as RetakeRequestType)}
+                disabled={retakeBusy}
+                className="w-full px-3 py-2.5 rounded-xl text-sm outline-none"
+                style={controlStyle}
+              >
+                <option value="remedial">{t("Remidial (Nilai belum memenuhi KKM)")}</option>
+                <option value="technical_issue">{t("Kendala Teknis / Submit Otomatis")}</option>
+                <option value="retake">{t("Ujian Ulang Lainnya")}</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-medium mb-1.5" style={{ color: C.base.textBody }}>
+                {t("Alasan / Keterangan untuk Guru & Admin")}
+              </label>
+              <textarea
+                rows={3}
+                maxLength={1000}
+                value={retakeReason}
+                onChange={(e) => setRetakeReason(e.target.value)}
+                disabled={retakeBusy}
+                placeholder={t("Jelaskan kendala atau alasan mengapa Anda perlu mengulang ujian…")}
+                className="w-full px-3 py-2.5 rounded-xl text-sm outline-none resize-none"
+                style={controlStyle}
+              />
+            </div>
+            {retakeError && <Notice type="error">{retakeError}</Notice>}
           </div>
         </Modal>
       )}

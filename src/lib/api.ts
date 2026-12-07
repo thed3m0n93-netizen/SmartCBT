@@ -360,6 +360,8 @@ export interface ExamRow {
   seb_required: boolean;
   seb_config_hash?: string | null;
   results_published?: boolean;
+  passing_score?: number;
+  pending_retakes?: number;
   status: "draft" | "published" | "archived";
   created_at: string;
   subject_name: string;
@@ -372,6 +374,12 @@ export interface ExamRow {
   student_number?: string | null;
   total_students: number;
   completed_students: number;
+  /** Present on student dashboard upcoming list when an approved retake is active. */
+  attempt_number?: number;
+  last_previous_score?: number | null;
+  is_retake?: boolean;
+  approved_retake_id?: string | null;
+  retake_review_note?: string | null;
 }
 
 export interface ActiveExamRow extends ExamRow {
@@ -395,6 +403,8 @@ export interface ExamResultsRow {
   end_time: string;
   duration_minutes: number;
   results_published?: boolean;
+  passing_score?: number;
+  pending_retakes?: number;
   participant_count: number;
   graded_count: number;
   pending_count: number;
@@ -420,6 +430,15 @@ export interface ExamResultsRow {
   question_count?: number | string | null;
   score?: number;
   student_number?: string | null;
+  attempt_number?: number;
+  submit_reason?: string | null;
+  last_previous_score?: number | null;
+  retake_id?: string | null;
+  retake_status?: RetakeStatus | string | null;
+  retake_type?: RetakeRequestType | string | null;
+  retake_reason?: string | null;
+  retake_review_note?: string | null;
+  retake_created_at?: string | null;
   [key: string]: unknown;
 }
 
@@ -1172,6 +1191,11 @@ export interface ExamTakingData {
   sessionId?: string | null;
   existingAnswers?: Record<string, any>;
   extraTimeMinutes?: number;
+  passingScore?: number;
+  attemptNumber?: number;
+  submitReason?: string | null;
+  lastPreviousScore?: number | null;
+  retakeRequest?: RetakeRequestRow | null;
   /** Build 138 — server-authoritative countdown (ISO; null when not computable). */
   expiresAt?: string | null;
   /** Server clock at response time, for client/server skew correction. */
@@ -1192,6 +1216,7 @@ export interface CreateExamPayload {
   bankId: string;
   createdBy: string;
   durationMinutes: number;
+  passingScore?: number;
   startTime: string;
   endTime: string;
   randomizeQuestions?: boolean;
@@ -1633,13 +1658,109 @@ export function saveAnswer(
 }
 
 /** Final submission — scores the session and generates the result row. */
-export function submitSession(sessionId: string): Promise<{ success: boolean; session: any }> {
-  return apiPost<{ success: boolean; session: any }>("/api/sessions/submit", { sessionId });
+export function submitSession(
+  sessionId: string,
+  submitReason?: "manual" | "time_up" | "anticheat",
+): Promise<{ success: boolean; session: any }> {
+  return apiPost<{ success: boolean; session: any }>("/api/sessions/submit", {
+    sessionId,
+    ...(submitReason ? { submitReason } : {}),
+  });
 }
 
 /** Read back a finished session's result. */
 export function fetchSessionResult(sessionId: string): Promise<any> {
   return apiFetch<any>(`/api/sessions/${encodeURIComponent(sessionId)}/result`);
+}
+
+// ── Exam Retake / Remedial ────────────────────────────────────────────
+
+export type RetakeRequestType = "remedial" | "technical_issue" | "retake";
+export type RetakeStatus = "pending" | "approved" | "rejected" | "completed";
+
+export interface RetakeRequestRow {
+  id: string;
+  exam_id: string;
+  student_id: string;
+  session_id: string;
+  attempt_number: number;
+  previous_score?: number | string | null;
+  request_type: RetakeRequestType;
+  reason: string;
+  status: RetakeStatus;
+  reviewed_by?: string | null;
+  review_note?: string | null;
+  approved_at?: string | null;
+  completed_at?: string | null;
+  created_at: string;
+  updated_at?: string | null;
+  exam_title?: string;
+  passing_score?: number;
+  subject_name?: string;
+  student_name?: string;
+  student_username?: string;
+  student_number?: string | null;
+  class_name?: string | null;
+  grade_level?: string | null;
+  current_session_status?: string | null;
+  submit_reason?: string | null;
+  current_attempt_number?: number;
+  current_score?: number | string | null;
+  reviewer_name?: string | null;
+}
+
+/** Logged-in student's retake/remedial request history. */
+export function fetchMyRetakeRequests(): Promise<RetakeRequestRow[]> {
+  return apiGetRows<RetakeRequestRow>("/api/retakes/my");
+}
+
+/** Staff review queue for exam retake/remedial requests. */
+export function fetchRetakeRequests(filters?: {
+  examId?: string;
+  status?: string;
+}): Promise<RetakeRequestRow[]> {
+  const qs = new URLSearchParams();
+  if (filters?.examId) qs.set("examId", filters.examId);
+  if (filters?.status && filters.status !== "all") qs.set("status", filters.status);
+  const suffix = qs.toString();
+  return apiGetRows<RetakeRequestRow>(`/api/retakes${suffix ? `?${suffix}` : ""}`);
+}
+
+/** Student submits a retake/remedial request for a completed exam session. */
+export function requestExamRetake(payload: {
+  sessionId?: string;
+  examId?: string;
+  requestType?: RetakeRequestType;
+  reason: string;
+}): Promise<{ success: boolean; request: RetakeRequestRow }> {
+  return apiPost("/api/retakes/request", payload);
+}
+
+/** Staff directly grants an exam retake/remedial for a completed student session. */
+export function grantExamRetake(payload: {
+  sessionId: string;
+  requestType?: RetakeRequestType;
+  reason?: string;
+  reviewNote?: string;
+  extraTimeMinutes?: number;
+}): Promise<{ success: boolean; request: RetakeRequestRow }> {
+  return apiPost("/api/retakes/grant", payload);
+}
+
+/** Staff approves a pending student retake request and unlocks the session. */
+export function approveExamRetake(
+  id: string,
+  payload?: { reviewNote?: string; extraTimeMinutes?: number },
+): Promise<{ success: boolean; request: RetakeRequestRow }> {
+  return apiPost(`/api/retakes/${encodeURIComponent(id)}/approve`, payload ?? {});
+}
+
+/** Staff rejects a pending student retake request. */
+export function rejectExamRetake(
+  id: string,
+  payload?: { reviewNote?: string },
+): Promise<{ success: boolean; request: RetakeRequestRow }> {
+  return apiPost(`/api/retakes/${encodeURIComponent(id)}/reject`, payload ?? {});
 }
 
 // ── Learning modules ──────────────────────────────────────────────────

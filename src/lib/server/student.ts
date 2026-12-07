@@ -1,6 +1,6 @@
 /** SmartCBT — Student Portal API handlers (server-side only) */
 import { query, queryOne, addRoute, json } from "./utils.js";
-import { ensureResultsPublishedColumn } from "./schema.js";
+import { ensureResultsPublishedColumn, ensureRetakeSchema } from "./schema.js";
 import { SESSION_GRACE_SECONDS, sessionExpiresAtIso } from "./session-time.js";
 import {
   NO_CALLER,
@@ -27,15 +27,17 @@ addRoute("GET", /^\/api\/student\/dashboard\/[^/]+$/, async (req, res) => {
   const { query } = await import("./utils.js");
 
   await ensureResultsPublishedColumn();
+  await ensureRetakeSchema();
 
-  // Upcoming / active exams assigned to the student's class
-  const upcomingRows = await query(
+  // Upcoming / active exams assigned to the student's class (including approved retakes even past end_time)
+  const rawUpcomingRows = await query(
     `WITH student_class AS (
        SELECT class_id FROM student_profiles WHERE user_id = $1
      )
      SELECT
        e.id, e.title, e.start_time, e.end_time, e.duration_minutes,
        e.dynamic_token, e.is_token_active, e.seb_required, e.status,
+       COALESCE(e.passing_score, 75) AS passing_score,
        s.subject_name, c.class_name,
        (SELECT COUNT(*) FROM questions q
         JOIN question_banks qb ON qb.id = q.bank_id
@@ -52,20 +54,73 @@ addRoute("GET", /^\/api\/student\/dashboard\/[^/]+$/, async (req, res) => {
          SELECT 1 FROM student_sessions ss2
          WHERE ss2.exam_id = e.id AND ss2.student_id = $1 AND ss2.status = 'completed'
        )
-       AND e.end_time > NOW()
+       AND (
+         e.end_time > NOW()
+         OR EXISTS (
+           SELECT 1 FROM exam_retake_requests err
+           WHERE err.exam_id = e.id AND err.student_id = $1 AND err.status = 'approved'
+         )
+       )
      ORDER BY e.start_time ASC`,
     [studentId]
   );
+
+  const studentSessions = await query<any>(
+    `SELECT id, exam_id, status, attempt_number, last_previous_score, submit_reason
+       FROM student_sessions WHERE student_id = $1`,
+    [studentId]
+  );
+  const sessionByExam = new Map<string, any>(
+    studentSessions.map((ss: any) => [String(ss.exam_id), ss])
+  );
+
+  const retakeRows = await query<any>(
+    `SELECT r.*, rev.full_name AS reviewer_name
+       FROM exam_retake_requests r
+       LEFT JOIN users rev ON rev.id = r.reviewed_by
+      WHERE r.student_id = $1
+      ORDER BY r.created_at DESC`,
+    [studentId]
+  );
+  const latestRetakeByExam = new Map<string, any>();
+  const approvedRetakeByExam = new Map<string, any>();
+  for (const r of retakeRows) {
+    const key = String(r.exam_id);
+    if (!latestRetakeByExam.has(key)) latestRetakeByExam.set(key, r);
+    if (r.status === "approved" && !approvedRetakeByExam.has(key)) {
+      approvedRetakeByExam.set(key, r);
+    }
+  }
+
+  const upcomingRows = rawUpcomingRows.map((row: any) => {
+    const ss = sessionByExam.get(String(row.id));
+    const approved = approvedRetakeByExam.get(String(row.id));
+    const attemptNumber = Number(ss?.attempt_number || 1);
+    return {
+      ...row,
+      passing_score: Number(row.passing_score ?? 75),
+      attempt_number: attemptNumber,
+      last_previous_score:
+        ss?.last_previous_score != null ? Number(ss.last_previous_score) : null,
+      is_retake: Boolean(approved) || attemptNumber > 1,
+      approved_retake_id: approved?.id ?? null,
+      retake_review_note: approved?.review_note ?? null,
+    };
+  });
 
   // Completed exams with results
   const rawCompletedRows = await query(
     `SELECT
        e.id, e.title, e.start_time, e.end_time, e.duration_minutes,
        COALESCE(e.results_published, TRUE) AS results_published,
+       COALESCE(e.passing_score, 75) AS passing_score,
        s.subject_name, c.class_name,
        er.total_score, er.objective_score, er.essay_score,
        er.grade_status, er.generated_at,
+       ss.id AS session_id,
        ss.started_at, ss.submitted_at,
+       COALESCE(ss.attempt_number, 1) AS attempt_number,
+       ss.submit_reason, ss.last_previous_score,
        (SELECT COUNT(*) FROM questions q
         JOIN question_banks qb ON qb.id = q.bank_id
         WHERE qb.id = e.bank_id) as question_count,
@@ -90,11 +145,26 @@ addRoute("GET", /^\/api\/student\/dashboard\/[^/]+$/, async (req, res) => {
   const callerIsStaff = isStaffCaller(caller);
   const completedRows = rawCompletedRows.map((row: any) => {
     const published = row.results_published !== false && row.results_published !== 0;
+    const latestRetake = latestRetakeByExam.get(String(row.id));
+    const retakeMeta = {
+      passing_score: Number(row.passing_score ?? 75),
+      attempt_number: Number(row.attempt_number || 1),
+      submit_reason: row.submit_reason ?? null,
+      last_previous_score:
+        row.last_previous_score != null ? Number(row.last_previous_score) : null,
+      retake_id: latestRetake?.id ?? null,
+      retake_status: latestRetake?.status ?? null,
+      retake_type: latestRetake?.request_type ?? null,
+      retake_reason: latestRetake?.reason ?? null,
+      retake_review_note: latestRetake?.review_note ?? null,
+      retake_created_at: latestRetake?.created_at ?? null,
+    };
     if (published || callerIsStaff) {
-      return { ...row, results_published: published };
+      return { ...row, ...retakeMeta, results_published: published };
     }
     return {
       ...row,
+      ...retakeMeta,
       results_published: false,
       total_score: null,
       objective_score: null,
@@ -133,8 +203,11 @@ addRoute("GET", /^\/api\/exam\/[^/]+\/questions\/[^/]+$/, async (req, res) => {
     return json(res, NOT_OWNER.payload, NOT_OWNER.status);
   }
 
-    const exam = await queryOne(
-    `SELECT e.*, qb.title as bank_title,
+  await ensureResultsPublishedColumn();
+  await ensureRetakeSchema();
+
+  const exam = await queryOne(
+    `SELECT e.*, COALESCE(e.passing_score, 75) as passing_score, qb.title as bank_title,
             s.subject_name, s.subject_code,
             u.full_name as teacher_name,
             c.class_name,
@@ -150,20 +223,31 @@ addRoute("GET", /^\/api\/exam\/[^/]+\/questions\/[^/]+$/, async (req, res) => {
   );
   if (!exam) return json(res, { error: "Exam not found" }, 404);
 
-    // Explicit column list — `correct_answer` is deliberately NOT exposed to
-    // the student so the correct keys cannot be read from the network tab.
-    // Scores are recomputed server-side from that column at `/api/answers`.
-    const questions = await query(
-      `SELECT id, bank_id, question_type, content, media_type, media_url,
-              formula_latex, options, score_weight, difficulty_level, created_at
-       FROM questions
-       WHERE bank_id = $1 ORDER BY created_at`,
-      [exam.bank_id]
-    );
+  // Explicit column list — `correct_answer` is deliberately NOT exposed to
+  // the student so the correct keys cannot be read from the network tab.
+  // Scores are recomputed server-side from that column at `/api/answers`.
+  const questions = await query(
+    `SELECT id, bank_id, question_type, content, media_type, media_url,
+            formula_latex, options, score_weight, difficulty_level, created_at
+     FROM questions
+     WHERE bank_id = $1 ORDER BY created_at`,
+    [exam.bank_id]
+  );
 
   const session = await queryOne(
-    `SELECT id, extra_time_minutes, started_at, status
+    `SELECT id, extra_time_minutes, started_at, status,
+            COALESCE(attempt_number, 1) as attempt_number,
+            submit_reason, last_previous_score
      FROM student_sessions WHERE exam_id = $1 AND student_id = $2`,
+    [examId, studentId]
+  );
+
+  const retakeRequest = await queryOne(
+    `SELECT r.*, rev.full_name AS reviewer_name
+       FROM exam_retake_requests r
+       LEFT JOIN users rev ON rev.id = r.reviewed_by
+      WHERE r.exam_id = $1 AND r.student_id = $2
+      ORDER BY r.created_at DESC LIMIT 1`,
     [examId, studentId]
   );
 
@@ -183,6 +267,12 @@ addRoute("GET", /^\/api\/exam\/[^/]+\/questions\/[^/]+$/, async (req, res) => {
     existingAnswers: answers,
     sessionId: session?.id ?? null,
     extraTimeMinutes: session ? Number(session.extra_time_minutes) || 0 : 0,
+    passingScore: Number(exam.passing_score ?? 75),
+    attemptNumber: session ? Number(session.attempt_number || 1) : 1,
+    submitReason: session?.submit_reason ?? null,
+    lastPreviousScore:
+      session?.last_previous_score != null ? Number(session.last_previous_score) : null,
+    retakeRequest: retakeRequest ?? null,
     // Build 138 — authoritative countdown source for resume/refresh. A
     // completed session returns its (past) expiresAt; the client treats
     // sessionStatus === "completed" as read-only.

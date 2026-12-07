@@ -19,6 +19,7 @@ import "./question-import.js";
 import "./monitoring.js";
 import "./grading.js";
 import "./results-export.js";
+import "./retakes.js";
 import "./tokens.js";
 import "./student.js";
 import "./answers.js";

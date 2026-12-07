@@ -4,6 +4,17 @@ Format pencatatan mengikuti standar [Keep a Changelog](https://keepachangelog.co
 
 ## [Unreleased] — Modul Administrasi Guru (Kurikulum Merdeka)
 
+### [0.6.3 - Perbaikan AI Generate Soal & Fitur Ulangi Ujian / Remidial] — 2026-12-07
+#### Fixed
+- **Perbaikan Parsing & Ketahanan `POST /api/ai/questions/generate` (`src/lib/server/aiagent.ts`):**
+  - Memperbaiki kegagalan HTTP `400` saat generate soal AI dengan berbagai model (OpenAI-compatible / NVIDIA NIM / Gemini): menambahkan `repairLlmJson()` (mengamankan backslash LaTeX seperti `\frac`, `\sqrt`, `\theta` di dalam JSON, stripping `<think>...</think>`, trailing comma, dan recovery array JSON terpotong), memperluas pengenalan key wrapper array soal (`questions`, `soal`, `daftar_soal`, `bank_soal`, `items`, dll.), menormalisasi variasi format opsi/kunci jawaban (`[A: "..."]`, teks opsi, atau array campuran), serta menormalkan pesan error menjadi `201` saat minimal 1 soal valid berhasil tersimpan (hingga 2 percobaan otomatis sebelum melempar error terdiagnosis).
+
+#### Added
+- **Fitur Ulangi Ujian / Remidial dengan Persetujuan Guru & Admin:**
+  - **Skema & Setup (`src/lib/server/schema.ts`, `src/lib/server/setup.ts`, `src/lib/server/backup.ts`, `src/lib/mock-db.ts`):** Menambahkan tabel `exam_retake_requests`, kolom `exams.passing_score` (KKM default `75`), serta kolom pelacakan `student_sessions.attempt_number`, `submit_reason` (`manual`, `time_up`, `anticheat`, `force_submit`), dan `last_previous_score` lengkap dengan migrasi non-destruktif `Update Database` dan cakupan backup/restore.
+  - **API Backend (`src/lib/server/retakes.ts`, `exams.ts`, `answers.ts`, `student.ts`, `grading.ts`, `monitoring.ts`, `index.ts`):** Menambahkan rute `GET /api/retakes/my`, `GET /api/retakes`, `POST /api/retakes/request`, `POST /api/retakes/grant`, `POST /api/retakes/:id/approve`, dan `POST /api/retakes/:id/reject` dengan validasi kepemilikan & RBAC ketat; persetujuan membuka kembali sesi siswa (`status = 'not_started'`, menaikkan `attempt_number`, opsional tambahan menit) walaupun jadwal `end_time` sudah lewat.
+  - **Antarmuka Siswa, Guru & Admin (`ExamsPage`, `ExamTakingPage`, `StudentDashboard`, `SummaryPage`, `MonitoringPage`, `GradingPage`):** Pengaturan KKM di wizard ujian, pencatatan `submitReason` saat submit manual/waktu habis/anti-cheat, tombol **Ajukan Ulangi Ujian / Remidial** dengan modal alasan untuk siswa (di halaman hasil ujian, dashboard, dan ringkasan nilai), serta antrean persetujuan (**Setujui**/**Tolak**) + pemberian ulangi ujian langsung di **Live Monitor** & **Grading & Analysis** (tab **Permintaan Remidial**).
+
 ### [0.6.2 - Manajemen Sesi Super Admin, Tombol Kembali/Logout & Perapihan UI Setup Database] — 2026-11-25
 #### Fixed
 - **Kontinuitas Sesi Super Admin di `/setup` (`src/lib/setupApi.ts`, `src/lib/dbConfigApi.ts`, `src/lib/setupAuth.ts`, `src/lib/server/setup-auth.ts`, `src/pages/DatabaseSetupPage.tsx`):**

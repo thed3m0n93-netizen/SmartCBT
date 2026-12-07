@@ -55,6 +55,8 @@ interface Exam {
   startTime: string;
   endTime: string;
   duration: number;
+  passingScore: number;
+  pendingRetakes: number;
   totalStudents: number;
   completedStudents: number;
   questionCount: number;
@@ -91,6 +93,8 @@ function mapDbExam(row: ExamRow): Exam {
       day: "2-digit", month: "short", hour: "2-digit", minute: "2-digit",
     }),
     duration: row.duration_minutes,
+    passingScore: Number(row.passing_score ?? 75),
+    pendingRetakes: Number(row.pending_retakes ?? 0),
     totalStudents: row.total_students,
     completedStudents: row.completed_students,
     questionCount: row.question_count,
@@ -154,6 +158,7 @@ export default function ExamsPage() {
     bankId: "",
     classIds: [] as number[],
     duration: 90,
+    passingScore: 75,
     startTime: "",
     endTime: "",
     randomizeQuestions: true,
@@ -209,6 +214,7 @@ export default function ExamsPage() {
       bankId: banks[0]?.id ?? "",
       classIds: [],
       duration: 90,
+      passingScore: 75,
       startTime: toLocalInput(now + 3600_000),
       endTime: toLocalInput(now + 3600_000 + 90 * 60_000),
       randomizeQuestions: true,
@@ -234,6 +240,7 @@ export default function ExamsPage() {
         bankId: detail.exam.bank_id,
         classIds: detail.classIds ?? [],
         duration: detail.exam.duration_minutes,
+        passingScore: Number(detail.exam.passing_score ?? 75),
         startTime: toLocalInput(detail.exam.start_time),
         endTime: toLocalInput(detail.exam.end_time),
         randomizeQuestions: !!detail.exam.randomize_questions,
@@ -271,6 +278,9 @@ export default function ExamsPage() {
       return setFormError(t("End time must be after start time."));
     }
     if (form.duration <= 0) return setFormError(t("Duration must be a positive number."));
+    if (form.passingScore < 0 || form.passingScore > 100 || !Number.isFinite(form.passingScore)) {
+      return setFormError(t("Nilai KKM harus antara 0 sampai 100."));
+    }
     setSaving(true);
     setFormError(null);
     try {
@@ -278,6 +288,7 @@ export default function ExamsPage() {
         title: form.title.trim(),
         bankId: form.bankId,
         durationMinutes: form.duration,
+        passingScore: Math.max(0, Math.min(100, Math.round(form.passingScore))),
         startTime: new Date(form.startTime).toISOString(),
         endTime: new Date(form.endTime).toISOString(),
         classIds: form.classIds,
@@ -603,10 +614,25 @@ export default function ExamsPage() {
                   <h3 className="font-semibold text-base line-clamp-2" style={{ color: C.base.text }}>
                     {exam.title}
                   </h3>
-                  <div className="text-xs sm:text-sm mt-0.5 truncate" style={{ color: C.base.textMuted }}>
+                  <div className="text-xs sm:text-sm mt-0.5 truncate tabular-nums" style={{ color: C.base.textMuted }}>
                     <span style={{ color: accent, fontWeight: 600 }}>{exam.subject}</span>
                     {" · "}
                     <span>{exam.class}</span>
+                    {" · "}
+                    <span>{t("KKM {n}", { n: exam.passingScore })}</span>
+                    {exam.pendingRetakes > 0 && (
+                      <>
+                        {" · "}
+                        <button
+                          type="button"
+                          onClick={() => navigate(`/teacher/grading?examId=${exam.id}&tab=retakes`)}
+                          className="font-semibold hover:underline"
+                          style={{ color: C.warn.dark }}
+                        >
+                          {t("{n} ajuan remidial", { n: exam.pendingRetakes })}
+                        </button>
+                      </>
+                    )}
                   </div>
                 </div>
               </div>
@@ -962,16 +988,30 @@ export default function ExamsPage() {
                       </div>
                     )}
                   </div>
-                  <div>
-                    <label className="block text-sm font-medium mb-1.5" style={{ color: C.base.textBody }}>{t("Duration (minutes)")}</label>
-                    <input
-                      type="number"
-                      min={1}
-                      value={form.duration}
-                      onChange={(e) => setField("duration", Number(e.target.value))}
-                      className="w-full px-3.5 py-2.5 rounded-xl text-base sm:text-sm outline-none"
-                      style={{ border: `1px solid ${C.base.border}`, background: C.base.surfaceAlt, color: C.base.text, boxShadow: S.inset }}
-                    />
+                  <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
+                    <div>
+                      <label className="block text-sm font-medium mb-1.5" style={{ color: C.base.textBody }}>{t("Duration (minutes)")}</label>
+                      <input
+                        type="number"
+                        min={1}
+                        value={form.duration}
+                        onChange={(e) => setField("duration", Number(e.target.value))}
+                        className="w-full px-3.5 py-2.5 rounded-xl text-base sm:text-sm outline-none tabular-nums"
+                        style={{ border: `1px solid ${C.base.border}`, background: C.base.surfaceAlt, color: C.base.text, boxShadow: S.inset }}
+                      />
+                    </div>
+                    <div>
+                      <label className="block text-sm font-medium mb-1.5" style={{ color: C.base.textBody }}>{t("KKM / Nilai Minimum (0–100)")}</label>
+                      <input
+                        type="number"
+                        min={0}
+                        max={100}
+                        value={form.passingScore}
+                        onChange={(e) => setField("passingScore", Number(e.target.value))}
+                        className="w-full px-3.5 py-2.5 rounded-xl text-base sm:text-sm outline-none tabular-nums"
+                        style={{ border: `1px solid ${C.base.border}`, background: C.base.surfaceAlt, color: C.base.text, boxShadow: S.inset }}
+                      />
+                    </div>
                   </div>
                 </div>
               )}

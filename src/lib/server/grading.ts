@@ -2,7 +2,7 @@
 import { query, queryOne, addRoute, json, type AuthenticatedRequest } from "./utils.js";
 import { recomputeExamResults } from "./results.js";
 import { NOT_OWNER, isAdminCaller, requireStaff } from "./ownership.js";
-import { ensureResultsPublishedColumn } from "./schema.js";
+import { ensureResultsPublishedColumn, ensureRetakeSchema } from "./schema.js";
 import { recordAuditLog } from "./audit.js";
 
 async function guardGradingExamOwner(
@@ -37,6 +37,7 @@ async function guardGradingExamOwner(
 addRoute("GET", /^\/api\/grading\/exams$/, async (req: AuthenticatedRequest, res) => {
   if (!requireStaff(req, res)) return;
   await ensureResultsPublishedColumn();
+  await ensureRetakeSchema();
   const caller = req.authUser!;
   const admin = isAdminCaller(caller);
   const ownerClause = admin ? "" : "AND e.created_by = $1";
@@ -46,12 +47,14 @@ addRoute("GET", /^\/api\/grading\/exams$/, async (req: AuthenticatedRequest, res
     SELECT
       e.id, e.title, e.status, e.start_time, e.end_time, e.created_by,
       COALESCE(e.results_published, TRUE) as results_published,
+      COALESCE(e.passing_score, 75) as passing_score,
       u.full_name as teacher_name,
       c.class_name, c.grade_level,
       COALESCE(ebc.assigned_count, 0) as assigned_classes,
       COALESCE(ss.total_sessions, 0) as total_sessions,
       COALESCE(ss.completed_sessions, 0) as completed_sessions,
-      COALESCE(fl.flagged_count, 0) as flagged_count
+      COALESCE(fl.flagged_count, 0) as flagged_count,
+      COALESCE(rr.pending_retakes, 0) as pending_retakes
     FROM exams e
     JOIN users u ON u.id = e.created_by
     LEFT JOIN exam_class_assignments eca ON eca.exam_id = e.id
@@ -71,10 +74,15 @@ addRoute("GET", /^\/api\/grading\/exams$/, async (req: AuthenticatedRequest, res
     ) fl ON fl.session_id IN (
       SELECT id FROM student_sessions WHERE exam_id = e.id
     )
+    LEFT JOIN (
+      SELECT exam_id, COUNT(*) as pending_retakes
+      FROM exam_retake_requests WHERE status = 'pending'
+      GROUP BY exam_id
+    ) rr ON rr.exam_id = e.id
     WHERE e.status IN ('published', 'archived') ${ownerClause}
-    GROUP BY e.id, e.title, e.status, e.start_time, e.end_time, e.created_by, e.results_published,
+    GROUP BY e.id, e.title, e.status, e.start_time, e.end_time, e.created_by, e.results_published, e.passing_score,
              u.full_name, c.class_name, c.grade_level, ebc.assigned_count,
-             ss.total_sessions, ss.completed_sessions, fl.flagged_count
+             ss.total_sessions, ss.completed_sessions, fl.flagged_count, rr.pending_retakes
     ORDER BY e.start_time DESC NULLS LAST
   `, params);
   json(res, rows);
@@ -83,6 +91,7 @@ addRoute("GET", /^\/api\/grading\/exams$/, async (req: AuthenticatedRequest, res
 // GET /api/grading/:examId
 // `(?!exams$)` keeps the literal "exams" from being treated as an exam UUID.
 addRoute("GET", /^\/api\/grading\/(?!exams$)[^/]+$/, async (req: AuthenticatedRequest, res) => {
+  await ensureRetakeSchema();
   const examId = req.url.split("?")[0].match(/^\/api\/grading\/([^/]+)$/)![1];
   const exam = await guardGradingExamOwner(req, res, examId);
   if (!exam) return;
@@ -90,10 +99,12 @@ addRoute("GET", /^\/api\/grading\/(?!exams$)[^/]+$/, async (req: AuthenticatedRe
   const rows = await query(
     `SELECT
        ss.id as session_id, ss.student_id, ss.status, ss.started_at, ss.submitted_at,
+       COALESCE(ss.attempt_number, 1) as attempt_number, ss.submit_reason, ss.last_previous_score,
        u.full_name, u.username, sp.student_number,
        c.class_name, c.grade_level,
        e.title AS exam_title,
        COALESCE(e.results_published, TRUE) AS results_published,
+       COALESCE(e.passing_score, 75) AS passing_score,
        er.total_score, er.objective_score, er.essay_score, er.grade_status,
        er.generated_at,
        (SELECT COUNT(*) FROM questions q
@@ -117,13 +128,44 @@ addRoute("GET", /^\/api\/grading\/(?!exams$)[^/]+$/, async (req: AuthenticatedRe
      ORDER BY u.full_name`,
     [examId]
   );
-  json(res, rows);
+
+  const retakeRows = await query<any>(
+    `SELECT id, student_id, status, request_type, reason, review_note, created_at
+       FROM exam_retake_requests
+      WHERE exam_id = $1
+      ORDER BY created_at DESC`,
+    [examId]
+  );
+  const latestRetakeByStudent = new Map<string, any>();
+  for (const r of retakeRows) {
+    const key = String(r.student_id);
+    if (!latestRetakeByStudent.has(key)) latestRetakeByStudent.set(key, r);
+  }
+
+  json(
+    res,
+    rows.map((row: any) => {
+      const r = latestRetakeByStudent.get(String(row.student_id));
+      return {
+        ...row,
+        passing_score: Number(row.passing_score ?? 75),
+        attempt_number: Number(row.attempt_number || 1),
+        last_previous_score:
+          row.last_previous_score != null ? Number(row.last_previous_score) : null,
+        retake_id: r?.id ?? null,
+        retake_status: r?.status ?? null,
+        retake_type: r?.request_type ?? null,
+        retake_reason: r?.reason ?? null,
+      };
+    })
+  );
 });
 
 // GET /api/grading (all exams with results — staff scoped)
 addRoute("GET", /^\/api\/grading$/, async (req: AuthenticatedRequest, res) => {
   if (!requireStaff(req, res)) return;
   await ensureResultsPublishedColumn();
+  await ensureRetakeSchema();
   const caller = req.authUser!;
   const admin = isAdminCaller(caller);
   const ownerClause = admin ? "" : "AND e.created_by = $1";
@@ -133,12 +175,14 @@ addRoute("GET", /^\/api\/grading$/, async (req: AuthenticatedRequest, res) => {
     SELECT
       e.id, e.title, e.status, e.start_time, e.end_time, e.created_by,
       COALESCE(e.results_published, TRUE) as results_published,
+      COALESCE(e.passing_score, 75) as passing_score,
       u.full_name as teacher_name,
       c.class_name, c.grade_level,
       COALESCE(ebc.assigned_count, 0) as assigned_classes,
       COALESCE(ss.total_sessions, 0) as total_sessions,
       COALESCE(ss.completed_sessions, 0) as completed_sessions,
-      COALESCE(fl.flagged_count, 0) as flagged_count
+      COALESCE(fl.flagged_count, 0) as flagged_count,
+      COALESCE(rr.pending_retakes, 0) as pending_retakes
     FROM exams e
     JOIN users u ON u.id = e.created_by
     LEFT JOIN exam_class_assignments eca ON eca.exam_id = e.id
@@ -158,10 +202,15 @@ addRoute("GET", /^\/api\/grading$/, async (req: AuthenticatedRequest, res) => {
     ) fl ON fl.session_id IN (
       SELECT id FROM student_sessions WHERE exam_id = e.id
     )
+    LEFT JOIN (
+      SELECT exam_id, COUNT(*) as pending_retakes
+      FROM exam_retake_requests WHERE status = 'pending'
+      GROUP BY exam_id
+    ) rr ON rr.exam_id = e.id
     WHERE e.status IN ('published', 'archived') ${ownerClause}
-    GROUP BY e.id, e.title, e.status, e.start_time, e.end_time, e.created_by, e.results_published,
+    GROUP BY e.id, e.title, e.status, e.start_time, e.end_time, e.created_by, e.results_published, e.passing_score,
              u.full_name, c.class_name, c.grade_level, ebc.assigned_count,
-             ss.total_sessions, ss.completed_sessions, fl.flagged_count
+             ss.total_sessions, ss.completed_sessions, fl.flagged_count, rr.pending_retakes
     ORDER BY e.start_time DESC NULLS LAST
   `, params);
   json(res, rows);

@@ -15,6 +15,7 @@ import {
   Maximize2,
   Menu,
   RefreshCw,
+  RotateCcw,
   Send,
   ShieldAlert,
   Shuffle,
@@ -25,6 +26,7 @@ import {
 import { useAuth } from "../../app/AuthContext"
 import MathText from "../../components/MathText"
 import QuestionMedia from "../../components/QuestionMedia"
+import { Modal, Btn, Notice, controlStyle } from "../../components/ui"
 import { usePwaInstall, useOnlineStatus } from "../../hooks/usePwa"
 import { useI18n } from "../../i18n"
 import { C, S } from "../../styles/tokens"
@@ -47,6 +49,7 @@ import {
   startSession,
   submitSession,
   fetchExamResults,
+  requestExamRetake,
   recordFocusLoss,
   recordViolation,
   reportViolationWithBeacon,
@@ -55,6 +58,8 @@ import {
   getAuthToken,
   type ExamResultsRow,
   type ExamTakingData,
+  type RetakeRequestRow,
+  type RetakeRequestType,
 } from "../../lib/api"
 
 type QType = "single" | "multiple" | "truefalse" | "matching" | "essay"
@@ -322,6 +327,15 @@ export default function ExamTakingPage() {
     useState<"idle" | "saving" | "saved" | "offline">("idle")
   const [copyAttempted, setCopyAttempted] = useState(false)
   const [results, setResults] = useState<ExamResultsRow | null>(null)
+  const [passingScore, setPassingScore] = useState<number>(75)
+  const [attemptNumber, setAttemptNumber] = useState<number>(1)
+  const [submitReason, setSubmitReason] = useState<string | null>(null)
+  const [retakeRequest, setRetakeRequest] = useState<RetakeRequestRow | null>(null)
+  const [retakeModalOpen, setRetakeModalOpen] = useState(false)
+  const [retakeType, setRetakeType] = useState<RetakeRequestType>("remedial")
+  const [retakeReason, setRetakeReason] = useState("")
+  const [retakeBusy, setRetakeBusy] = useState(false)
+  const [retakeError, setRetakeError] = useState<string | null>(null)
   const online = useOnlineStatus()
   const { canInstall, promptInstall } = usePwaInstall()
   // Focus-loss (tab switch / keluar fullscreen) recorder.
@@ -348,7 +362,7 @@ export default function ExamTakingPage() {
   }, [])
   // Latest handleSubmit — assigned after its useCallback declaration so the
   // countdown timer above never calls a stale closure.
-  const handleSubmitRef = useRef((auto = false) => {})
+  const handleSubmitRef = useRef((_reason: "manual" | "time_up" | "anticheat" = "manual") => {})
   // ── Server-authoritative deadline (build 138) ──────────────────────────
   // Server menghitung deadline dari started_at + duration + extra_time.
   // Klien memakainya sebagai sumber hitungan mundur agar rekayasa timer lokal
@@ -396,7 +410,8 @@ export default function ExamTakingPage() {
       setTimeUpNotice(
         message || "Waktu ujian sudah habis — sesi ditutup oleh server.",
       )
-      setTimeout(() => handleSubmitRef.current(true), 0)
+      setSubmitReason("time_up")
+      setTimeout(() => handleSubmitRef.current("time_up"), 0)
     },
     [sessionId],
   )
@@ -436,9 +451,13 @@ export default function ExamTakingPage() {
         }
         setExam(data.exam)
         setQuestions(mappedQs)
+        setPassingScore(Number(data.passingScore ?? data.exam?.passing_score ?? 75))
+        setAttemptNumber(Number(data.attemptNumber ?? 1))
+        setSubmitReason(data.submitReason ?? null)
+        setRetakeRequest(data.retakeRequest ?? null)
         let sid: string | null = data.sessionId ?? null
         let startRes: Awaited<ReturnType<typeof startSession>> | null = null
-        if (!sid) {
+        if (!sid || data.sessionStatus === "not_started") {
           // Exams with an entry token: re-send the already-verified token (the
           // server re-verifies it in POST /api/sessions/start).
           const entryToken = data.exam?.is_token_active
@@ -451,7 +470,7 @@ export default function ExamTakingPage() {
             seb: sebInfo.detected,
             configKeyHash: sebInfo.configKeyHash ?? undefined,
           })
-          sid = startRes.session?.id ?? null
+          sid = startRes.session?.id ?? sid
           if (entryToken) sessionStorage.removeItem(`smartcbt_token_${examId}`)
         }
         setSessionId(sid)
@@ -468,6 +487,13 @@ export default function ExamTakingPage() {
         }
         setAnswers(restored)
         setFlagged(restoredFlagged)
+        if (data.sessionStatus === "completed" && sid) {
+          const existingRes = await fetchExamResults(sid).catch(() => null)
+          if (cancelled) return
+          setResults(existingRes)
+          setView("result")
+          return
+        }
         // Hitungan mundur dari deadline SERVER (build 138) — untuk sesi lama
         // lewat `data.expiresAt`, untuk sesi baru lewat respons start. Formula
         // lokal hanya fallback bila server belum bisa menghitung (mis.
@@ -507,7 +533,7 @@ export default function ExamTakingPage() {
         if (next <= 0) {
           clearInterval(timer)
           // Defer so handleSubmit (declared below) is always the latest closure.
-          setTimeout(() => handleSubmitRef.current(true), 0)
+          setTimeout(() => handleSubmitRef.current("time_up"), 0)
           return 0
         }
         return next
@@ -642,7 +668,7 @@ export default function ExamTakingPage() {
         if (tracker.shouldAutoSubmit()) {
           setLockedOut(true)
           // Give the student a beat to read the reason before submitting.
-          window.setTimeout(() => handleSubmitRef.current(true), 1200)
+          window.setTimeout(() => handleSubmitRef.current("anticheat"), 1200)
         }
         return
       }
@@ -661,7 +687,7 @@ export default function ExamTakingPage() {
       setShowKioskWarning(false)
       if (kioskWarningTimer.current) clearTimeout(kioskWarningTimer.current)
       if (action === "submit") {
-        handleSubmitRef.current(true)
+        handleSubmitRef.current("anticheat")
       }
     },
     [],
@@ -1005,8 +1031,9 @@ export default function ExamTakingPage() {
   }
 
   const handleSubmit = useCallback(
-    async (auto = false) => {
+    async (reason: "manual" | "time_up" | "anticheat" = "manual") => {
       setShowSubmitModal(false)
+      setSubmitReason(reason)
       setView("submitting")
       try {
         if (sessionId) {
@@ -1027,7 +1054,7 @@ export default function ExamTakingPage() {
           } catch {
             /* storage unavailable — submit with server state */
           }
-          await submitSession(sessionId)
+          await submitSession(sessionId, reason)
           // Tandai "selesai" SEBELUM POST focus-loss terakhir resolve, supaya
           // respons yang datang telat tidak menurunkan lagi hitungan di UI
           // (server sudah mengembalikan 409 untuk sesi completed sehingga tidak
@@ -1051,6 +1078,40 @@ export default function ExamTakingPage() {
   useEffect(() => {
     handleSubmitRef.current = handleSubmit
   }, [handleSubmit])
+
+  const openRetakeModal = useCallback(
+    (defaultType: RetakeRequestType) => {
+      setRetakeType(defaultType)
+      setRetakeReason("")
+      setRetakeError(null)
+      setRetakeModalOpen(true)
+    },
+    [],
+  )
+
+  const handleSubmitRetakeRequest = async () => {
+    const cleanReason = retakeReason.trim()
+    if (!cleanReason) {
+      setRetakeError(t("Tuliskan alasan pengajuan ulangi ujian / kendala yang dialami."))
+      return
+    }
+    setRetakeBusy(true)
+    setRetakeError(null)
+    try {
+      const res = await requestExamRetake({
+        sessionId: sessionId ?? undefined,
+        examId,
+        requestType: retakeType,
+        reason: cleanReason,
+      })
+      setRetakeRequest(res.request)
+      setRetakeModalOpen(false)
+    } catch (err: any) {
+      setRetakeError(err?.message || t("Gagal mengajukan permohonan ulangi ujian."))
+    } finally {
+      setRetakeBusy(false)
+    }
+  }
 
   if (view === "loading") {
     return (
@@ -1147,7 +1208,26 @@ export default function ExamTakingPage() {
     const resultsPublished = results?.results_published !== false
     const totalScore = results?.total_score ?? 0
     const maxScore = questions.reduce((sum, q) => sum + q.points, 0)
-    const pct = maxScore > 0 ? (Number(totalScore) / maxScore) * 100 : 0
+    const pct = maxScore > 0 ? (Number(totalScore) / maxScore) * 100 : Number(totalScore)
+    const belowKkm = resultsPublished && pct < passingScore
+    const autoSubmitted =
+      submitReason === "time_up" ||
+      submitReason === "anticheat" ||
+      submitReason === "force_submit" ||
+      !!timeUpNotice
+    const autoReasonText =
+      submitReason === "anticheat"
+        ? t("Ujian di-submit otomatis karena pelanggaran mode fokus / fullscreen.")
+        : submitReason === "force_submit"
+          ? t("Ujian di-submit oleh pengawas.")
+          : timeUpNotice || t("Ujian di-submit otomatis karena waktu berakhir.")
+    const activeRetakeStatus = retakeRequest?.status
+    const canRequestRetake =
+      !!sessionId &&
+      activeRetakeStatus !== "pending" &&
+      activeRetakeStatus !== "approved"
+    const defaultRetakeKind: RetakeRequestType = autoSubmitted ? "technical_issue" : "remedial"
+
     return (
       <div
         className="min-h-screen min-h-[100dvh] flex items-center justify-center safe-area-top safe-area-bottom"
@@ -1167,22 +1247,23 @@ export default function ExamTakingPage() {
           >
             {t("Exam Submitted!")}
           </h1>
-          {timeUpNotice && (
+          {autoSubmitted && (
             <div
               className="mb-4 rounded-xl px-3.5 py-2.5 text-xs font-semibold inline-flex items-center gap-1.5"
               style={{ background: C.warn.bg, color: C.warn.dark, border: `1px solid ${C.warn.border}` }}
             >
               <Clock className="w-4 h-4 shrink-0" />
-              <span>{timeUpNotice}</span>
+              <span>{autoReasonText}</span>
             </div>
           )}
           <p className="text-sm mb-6 tabular-nums" style={{ color: C.base.textMuted }}>
             {exam?.title} · {answeredCount}/{questions.length}{" "}
             {t("questions answered")}
+            {attemptNumber > 1 ? ` · ${t("Percobaan ke-{n}", { n: attemptNumber })}` : ""}
           </p>
           {resultsPublished ? (
             <div
-              className="cbt-card rounded-2xl p-6 mb-6"
+              className="cbt-card rounded-2xl p-6 mb-5"
               style={{ background: C.base.surface, border: `1px solid ${C.base.border}`, boxShadow: S.card }}
             >
               <div className="text-xs uppercase tracking-wide font-semibold mb-1" style={{ color: C.base.textFaint }}>
@@ -1190,12 +1271,15 @@ export default function ExamTakingPage() {
               </div>
               <div
                 className="text-6xl font-bold mb-1 tabular-nums"
-                style={{ color: C.brand.dark, fontFamily: "var(--font-serif)" }}
+                style={{ color: belowKkm ? C.danger.text : C.brand.dark, fontFamily: "var(--font-serif)" }}
               >
                 {Number(totalScore).toFixed(2)}
               </div>
               <div className="text-sm tabular-nums" style={{ color: C.base.textMuted }}>
-                / {maxScore} ({pct.toFixed(1)}%)
+                / {maxScore} ({pct.toFixed(1)}%) · {t("KKM {n}", { n: passingScore })} ·{" "}
+                <span style={{ color: belowKkm ? C.danger.text : C.ok.dark, fontWeight: 600 }}>
+                  {belowKkm ? t("Di bawah KKM") : t("Memenuhi KKM")}
+                </span>
               </div>
               {results?.grade_status === "pending_essay_grading" && (
                 <div className="text-xs mt-2 font-medium" style={{ color: C.warn.dark }}>
@@ -1205,7 +1289,7 @@ export default function ExamTakingPage() {
             </div>
           ) : (
             <div
-              className="cbt-card rounded-2xl p-6 mb-6"
+              className="cbt-card rounded-2xl p-6 mb-5"
               style={{ background: C.base.surface, border: `1px solid ${C.warn.border}`, boxShadow: S.card }}
             >
               <div
@@ -1222,14 +1306,113 @@ export default function ExamTakingPage() {
               </p>
             </div>
           )}
-          <button
-            onClick={() => navigate("/student/dashboard")}
-            className="w-full py-3.5 sm:py-3 rounded-xl text-sm font-semibold hover:opacity-90 min-h-[52px] active:scale-[0.99]"
-            style={{ background: C.brand.main, color: "#FFFFFF", boxShadow: S.btnPrimary }}
-          >
-            {t("Return to Dashboard")}
-          </button>
+
+          {/* Retake / Remedial status & action */}
+          {activeRetakeStatus === "pending" && (
+            <div className="mb-4 text-left">
+              <Notice type="warn">
+                <div className="font-semibold text-xs">{t("Permohonan Ulangi Ujian Sedang Ditinjau")}</div>
+                <div className="text-xs mt-0.5">{t("Menunggu persetujuan Guru atau Admin.")}</div>
+              </Notice>
+            </div>
+          )}
+          {activeRetakeStatus === "approved" && (
+            <div className="mb-4 text-left">
+              <Notice type="ok">
+                <div className="font-semibold text-xs">{t("Ulangi Ujian Disetujui")}</div>
+                <div className="text-xs mt-0.5">
+                  {retakeRequest?.review_note || t("Silakan kembali ke dashboard untuk memulai ujian ulang.")}
+                </div>
+              </Notice>
+            </div>
+          )}
+          {activeRetakeStatus === "rejected" && retakeRequest?.review_note && (
+            <div className="mb-4 text-left">
+              <Notice type="error">
+                <div className="font-semibold text-xs">{t("Permohonan Sebelumnya Ditolak")}</div>
+                <div className="text-xs mt-0.5">{retakeRequest.review_note}</div>
+              </Notice>
+            </div>
+          )}
+
+          <div className="space-y-2.5">
+            {canRequestRetake && (
+              <button
+                type="button"
+                onClick={() => openRetakeModal(defaultRetakeKind)}
+                className="w-full inline-flex items-center justify-center gap-2 py-3 rounded-xl text-sm font-semibold transition-all min-h-[46px]"
+                style={{
+                  background: belowKkm || autoSubmitted ? C.warn.bg : C.base.surface,
+                  color: belowKkm || autoSubmitted ? C.warn.deep : C.base.textBody,
+                  border: `1px solid ${belowKkm || autoSubmitted ? C.warn.border : C.base.border}`,
+                }}
+              >
+                <RotateCcw className="w-4 h-4" />
+                {t("Ajukan Ulangi Ujian / Remidial")}
+              </button>
+            )}
+            <button
+              onClick={() => navigate("/student/dashboard")}
+              className="w-full py-3.5 sm:py-3 rounded-xl text-sm font-semibold hover:opacity-90 min-h-[52px] active:scale-[0.99]"
+              style={{ background: C.brand.main, color: "#FFFFFF", boxShadow: S.btnPrimary }}
+            >
+              {t("Return to Dashboard")}
+            </button>
+          </div>
         </div>
+
+        {retakeModalOpen && (
+          <Modal
+            title={t("Ajukan Ulangi Ujian / Remidial")}
+            onClose={() => !retakeBusy && setRetakeModalOpen(false)}
+            dismissable={!retakeBusy}
+            actions={
+              <>
+                <Btn onClick={() => setRetakeModalOpen(false)} disabled={retakeBusy} style={{ flex: 1 }}>
+                  {t("Batal")}
+                </Btn>
+                <Btn variant="primary" onClick={handleSubmitRetakeRequest} disabled={retakeBusy} style={{ flex: 1 }}>
+                  {retakeBusy ? t("Mengirim…") : t("Kirim Permohonan")}
+                </Btn>
+              </>
+            }
+          >
+            <p className="text-xs leading-relaxed" style={{ color: C.base.textMuted }}>
+              {t("Permohonan akan dikirim ke Guru pengampu atau Admin untuk disetujui sebelum ujian dibuka kembali.")}
+            </p>
+            <div>
+              <label className="block text-xs font-semibold mb-1.5" style={{ color: C.base.textBody }}>
+                {t("Kategori Pengajuan")}
+              </label>
+              <select
+                value={retakeType}
+                onChange={(e) => setRetakeType(e.target.value as RetakeRequestType)}
+                style={controlStyle}
+                disabled={retakeBusy}
+              >
+                <option value="remedial">{t("Remidial / Nilai Belum Memenuhi KKM")}</option>
+                <option value="technical_issue">{t("Kendala Teknis / Submit Otomatis")}</option>
+                <option value="retake">{t("Ujian Ulang Lainnya")}</option>
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold mb-1.5" style={{ color: C.base.textBody }}>
+                {t("Alasan / Kendala yang Dialami")}
+              </label>
+              <textarea
+                rows={4}
+                maxLength={1000}
+                value={retakeReason}
+                onChange={(e) => setRetakeReason(e.target.value)}
+                placeholder={t("Jelaskan kendala atau alasan mengapa Anda perlu mengulang ujian…")}
+                className="w-full px-3 py-2.5 rounded-xl text-sm outline-none resize-none"
+                style={controlStyle}
+                disabled={retakeBusy}
+              />
+            </div>
+            {retakeError && <Notice type="error">{retakeError}</Notice>}
+          </Modal>
+        )}
       </div>
     )
   }
@@ -2339,7 +2522,7 @@ export default function ExamTakingPage() {
                 </button>
               )}
               <button
-                onClick={() => handleSubmit(false)}
+                onClick={() => handleSubmit("manual")}
                 className="flex-1 py-3 sm:py-2.5 rounded-xl text-sm font-semibold hover:opacity-90 min-h-[48px] sm:min-h-0"
                 style={{ background: C.ok.main, color: "#FFFFFF", boxShadow: S.btnSuccess }}
               >

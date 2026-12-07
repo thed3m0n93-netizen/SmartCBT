@@ -36,6 +36,7 @@ export const CORE_TABLES = [
   "student_sessions",
   "student_answers",
   "exam_results",
+  "exam_retake_requests",
   "uploads",
   "learning_modules",
   "learning_module_classes",
@@ -106,6 +107,7 @@ export const SCHEMA_GROUPS: readonly SchemaGroup[] = [
       "student_sessions",
       "student_answers",
       "exam_results",
+      "exam_retake_requests",
     ],
   },
   {
@@ -395,6 +397,7 @@ CREATE INDEX IF NOT EXISTS idx_questions_answer_gin      ON questions USING GIN 
     seb_required         BOOLEAN     NOT NULL DEFAULT FALSE,
     seb_config_hash      TEXT,
     results_published    BOOLEAN     NOT NULL DEFAULT TRUE,
+    passing_score        INT         NOT NULL DEFAULT 75,
     status               VARCHAR(10) NOT NULL DEFAULT 'draft'
                          CHECK (status IN ('draft','published','archived')),
     created_at           TIMESTAMPTZ NOT NULL DEFAULT NOW(),
@@ -451,6 +454,9 @@ CREATE INDEX IF NOT EXISTS idx_exams_created_by   ON exams (created_by);`,
     focus_loss_count   INT         NOT NULL DEFAULT 0
                        CHECK (focus_loss_count >= 0),
     anticheat_violations INT        NOT NULL DEFAULT 0,
+    attempt_number     INT         NOT NULL DEFAULT 1,
+    submit_reason      VARCHAR(32) NULL,
+    last_previous_score NUMERIC(7,2) NULL,
     flag_reason        TEXT,
     flagged_at         TIMESTAMPTZ,
 
@@ -528,6 +534,43 @@ CREATE TRIGGER trg_student_answers_updated_at
     label: "Index exam_results (grade_status, generated_at)",
     sql: `CREATE INDEX IF NOT EXISTS idx_exam_results_grade_status ON exam_results (grade_status);
 CREATE INDEX IF NOT EXISTS idx_exam_results_generated_at ON exam_results (generated_at);`,
+  },
+  {
+    label: "Tabel exam_retake_requests (Ulangi Ujian & Remidial)",
+    sql: `CREATE TABLE IF NOT EXISTS exam_retake_requests (
+    id              UUID         NOT NULL DEFAULT gen_random_uuid(),
+    exam_id         UUID         NOT NULL,
+    student_id      UUID         NOT NULL,
+    session_id      UUID         NOT NULL,
+    attempt_number  INT          NOT NULL DEFAULT 1,
+    previous_score  NUMERIC(7,2) NULL,
+    request_type    VARCHAR(24)  NOT NULL DEFAULT 'remedial'
+                      CHECK (request_type IN ('remedial','technical_issue','retake')),
+    reason          TEXT         NOT NULL DEFAULT '',
+    status          VARCHAR(16)  NOT NULL DEFAULT 'pending'
+                      CHECK (status IN ('pending','approved','rejected','completed')),
+    reviewed_by     UUID         NULL,
+    review_note     TEXT         NULL,
+    approved_at     TIMESTAMPTZ  NULL,
+    completed_at    TIMESTAMPTZ  NULL,
+    created_at      TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+    updated_at      TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+
+    CONSTRAINT pk_exam_retake_requests PRIMARY KEY (id),
+    CONSTRAINT fk_err_exam     FOREIGN KEY (exam_id)
+        REFERENCES exams (id) ON DELETE CASCADE ON UPDATE CASCADE,
+    CONSTRAINT fk_err_student  FOREIGN KEY (student_id)
+        REFERENCES users (id) ON DELETE CASCADE ON UPDATE CASCADE,
+    CONSTRAINT fk_err_session  FOREIGN KEY (session_id)
+        REFERENCES student_sessions (id) ON DELETE CASCADE ON UPDATE CASCADE,
+    CONSTRAINT fk_err_reviewer FOREIGN KEY (reviewed_by)
+        REFERENCES users (id) ON DELETE SET NULL ON UPDATE CASCADE
+);`,
+  },
+  {
+    label: "Index exam_retake_requests",
+    sql: `CREATE INDEX IF NOT EXISTS idx_err_exam_status ON exam_retake_requests (exam_id, status);
+CREATE INDEX IF NOT EXISTS idx_err_student ON exam_retake_requests (student_id, exam_id);`,
   },
   {
     label: "Tabel uploads",
@@ -1583,6 +1626,7 @@ CREATE INDEX idx_questions_difficulty      ON questions (difficulty_level);`,
     seb_required         TINYINT(1)   NOT NULL DEFAULT 0,
     seb_config_hash      TEXT         NULL,
     results_published    TINYINT(1)   NOT NULL DEFAULT 1,
+    passing_score        INT          NOT NULL DEFAULT 75,
     status               VARCHAR(10)  NOT NULL DEFAULT 'draft',
     created_at           TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
 
@@ -1634,6 +1678,12 @@ CREATE INDEX idx_exams_created_by   ON exams (created_by);`,
     submitted_at       TIMESTAMP    NULL,
     extra_time_minutes INT          NOT NULL DEFAULT 0,
     focus_loss_count   INT          NOT NULL DEFAULT 0,
+    anticheat_violations INT        NOT NULL DEFAULT 0,
+    attempt_number     INT          NOT NULL DEFAULT 1,
+    submit_reason      VARCHAR(32)  NULL,
+    last_previous_score DECIMAL(7,2) NULL,
+    flag_reason        TEXT         NULL,
+    flagged_at         TIMESTAMP    NULL,
 
     CONSTRAINT pk_student_sessions          PRIMARY KEY (id),
     CONSTRAINT fk_student_sessions_exam     FOREIGN KEY (exam_id)
@@ -1703,6 +1753,40 @@ CREATE INDEX idx_student_answers_flagged            ON student_answers (session_
     label: "Index exam_results (grade_status, generated_at)",
     sql: `CREATE INDEX idx_exam_results_grade_status ON exam_results (grade_status);
 CREATE INDEX idx_exam_results_generated_at ON exam_results (generated_at);`,
+  },
+  {
+    label: "Tabel exam_retake_requests (Ulangi Ujian & Remidial)",
+    sql: `CREATE TABLE IF NOT EXISTS exam_retake_requests (
+    id              CHAR(36)     NOT NULL,
+    exam_id         CHAR(36)     NOT NULL,
+    student_id      CHAR(36)     NOT NULL,
+    session_id      CHAR(36)     NOT NULL,
+    attempt_number  INT          NOT NULL DEFAULT 1,
+    previous_score  DECIMAL(7,2) NULL,
+    request_type    VARCHAR(24)  NOT NULL DEFAULT 'remedial',
+    reason          TEXT         NOT NULL,
+    status          VARCHAR(16)  NOT NULL DEFAULT 'pending',
+    reviewed_by     CHAR(36)     NULL,
+    review_note     TEXT         NULL,
+    approved_at     TIMESTAMP    NULL,
+    completed_at    TIMESTAMP    NULL,
+    created_at      TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+    updated_at      TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+
+    CONSTRAINT pk_exam_retake_requests PRIMARY KEY (id),
+    KEY idx_err_exam_status (exam_id, status),
+    KEY idx_err_student (student_id, exam_id),
+    CONSTRAINT chk_err_type   CHECK (request_type IN ('remedial','technical_issue','retake')),
+    CONSTRAINT chk_err_status CHECK (status IN ('pending','approved','rejected','completed')),
+    CONSTRAINT fk_err_exam     FOREIGN KEY (exam_id)
+        REFERENCES exams (id) ON DELETE CASCADE ON UPDATE CASCADE,
+    CONSTRAINT fk_err_student  FOREIGN KEY (student_id)
+        REFERENCES users (id) ON DELETE CASCADE ON UPDATE CASCADE,
+    CONSTRAINT fk_err_session  FOREIGN KEY (session_id)
+        REFERENCES student_sessions (id) ON DELETE CASCADE ON UPDATE CASCADE,
+    CONSTRAINT fk_err_reviewer FOREIGN KEY (reviewed_by)
+        REFERENCES users (id) ON DELETE SET NULL ON UPDATE CASCADE
+) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;`,
   },
   {
     label: "Tabel uploads",
@@ -2551,6 +2635,7 @@ export const UPDATE_TABLES = [
   "news",
   "audit_logs",
   "game_nusantara_state",
+  "exam_retake_requests",
   "adm_academic_years",
   "adm_calendar_events",
   "adm_effective_weeks",
@@ -2627,6 +2712,11 @@ export const COLUMN_MIGRATIONS: ColumnMigration[] = [
   // Administrasi Guru Phase 1 — peran fungsional (guru/waka/kepsek) & NIP pada users.
   { label: "users.academic_role", table: "users", column: "academic_role", pg: "VARCHAR(24) NOT NULL DEFAULT 'none'", mysql: "VARCHAR(24) NOT NULL DEFAULT 'none'" },
   { label: "users.nip", table: "users", column: "nip", pg: "VARCHAR(32) NULL", mysql: "VARCHAR(32) NULL" },
+  // Ulangi Ujian / Remidial Ujian
+  { label: "exams.passing_score", table: "exams", column: "passing_score", pg: "INT NOT NULL DEFAULT 75", mysql: "INT NOT NULL DEFAULT 75" },
+  { label: "student_sessions.attempt_number", table: "student_sessions", column: "attempt_number", pg: "INT NOT NULL DEFAULT 1", mysql: "INT NOT NULL DEFAULT 1" },
+  { label: "student_sessions.submit_reason", table: "student_sessions", column: "submit_reason", pg: "VARCHAR(32) NULL", mysql: "VARCHAR(32) NULL" },
+  { label: "student_sessions.last_previous_score", table: "student_sessions", column: "last_previous_score", pg: "NUMERIC(7,2) NULL", mysql: "DECIMAL(7,2) NULL" },
 ];
 
 /**
@@ -2679,6 +2769,93 @@ export function ensureResultsPublishedColumn(): Promise<void> {
     });
   }
   return resultsPublishedEnsured;
+}
+
+let retakeSchemaEnsured: Promise<void> | null = null;
+
+/**
+ * Ensure `exam_retake_requests`, `exams.passing_score`, and `student_sessions`
+ * attempt tracking columns exist even on pre-existing VPS databases before
+ * the admin runs "Update Database" in `/setup`.
+ */
+export function ensureRetakeSchema(): Promise<void> {
+  if (!retakeSchemaEnsured) {
+    retakeSchemaEnsured = (async () => {
+      await ensureColumn("exams", "passing_score", {
+        pg: "INT NOT NULL DEFAULT 75",
+        mysql: "INT NOT NULL DEFAULT 75",
+      });
+      await ensureColumn("student_sessions", "attempt_number", {
+        pg: "INT NOT NULL DEFAULT 1",
+        mysql: "INT NOT NULL DEFAULT 1",
+      });
+      await ensureColumn("student_sessions", "submit_reason", {
+        pg: "VARCHAR(32) NULL",
+        mysql: "VARCHAR(32) NULL",
+      });
+      await ensureColumn("student_sessions", "last_previous_score", {
+        pg: "NUMERIC(7,2) NULL",
+        mysql: "DECIMAL(7,2) NULL",
+      });
+
+      const mysqlLike = isMySqlLike(getDbType());
+      if (mysqlLike) {
+        await query(`
+          CREATE TABLE IF NOT EXISTS exam_retake_requests (
+            id              CHAR(36)     NOT NULL,
+            exam_id         CHAR(36)     NOT NULL,
+            student_id      CHAR(36)     NOT NULL,
+            session_id      CHAR(36)     NOT NULL,
+            attempt_number  INT          NOT NULL DEFAULT 1,
+            previous_score  DECIMAL(7,2) NULL,
+            request_type    VARCHAR(24)  NOT NULL DEFAULT 'remedial',
+            reason          TEXT         NOT NULL,
+            status          VARCHAR(16)  NOT NULL DEFAULT 'pending',
+            reviewed_by     CHAR(36)     NULL,
+            review_note     TEXT         NULL,
+            approved_at     TIMESTAMP    NULL,
+            completed_at    TIMESTAMP    NULL,
+            created_at      TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP,
+            updated_at      TIMESTAMP    NOT NULL DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP,
+            PRIMARY KEY (id),
+            KEY idx_err_exam_status (exam_id, status),
+            KEY idx_err_student (student_id, exam_id)
+          ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4
+        `).catch(() => {});
+      } else {
+        await query(`
+          CREATE TABLE IF NOT EXISTS exam_retake_requests (
+            id              UUID         NOT NULL DEFAULT gen_random_uuid(),
+            exam_id         UUID         NOT NULL REFERENCES exams(id) ON DELETE CASCADE ON UPDATE CASCADE,
+            student_id      UUID         NOT NULL REFERENCES users(id) ON DELETE CASCADE ON UPDATE CASCADE,
+            session_id      UUID         NOT NULL REFERENCES student_sessions(id) ON DELETE CASCADE ON UPDATE CASCADE,
+            attempt_number  INT          NOT NULL DEFAULT 1,
+            previous_score  NUMERIC(7,2) NULL,
+            request_type    VARCHAR(24)  NOT NULL DEFAULT 'remedial',
+            reason          TEXT         NOT NULL DEFAULT '',
+            status          VARCHAR(16)  NOT NULL DEFAULT 'pending',
+            reviewed_by     UUID         NULL REFERENCES users(id) ON DELETE SET NULL ON UPDATE CASCADE,
+            review_note     TEXT         NULL,
+            approved_at     TIMESTAMPTZ  NULL,
+            completed_at    TIMESTAMPTZ  NULL,
+            created_at      TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+            updated_at      TIMESTAMPTZ  NOT NULL DEFAULT NOW(),
+            PRIMARY KEY (id)
+          )
+        `).catch(() => {});
+        await query(
+          `CREATE INDEX IF NOT EXISTS idx_err_exam_status ON exam_retake_requests (exam_id, status)`
+        ).catch(() => {});
+        await query(
+          `CREATE INDEX IF NOT EXISTS idx_err_student ON exam_retake_requests (student_id, exam_id)`
+        ).catch(() => {});
+      }
+    })().catch((err) => {
+      retakeSchemaEnsured = null;
+      throw err;
+    });
+  }
+  return retakeSchemaEnsured;
 }
 
 /**
