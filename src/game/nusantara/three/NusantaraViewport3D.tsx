@@ -8,6 +8,8 @@ import { buildCampus3D } from './campus3d';
 import { createStudioRenderer, detectSoftwareGl, scheduleNextFrame, setupRoomEnvironment } from './glUtils';
 import { directionToYaw, getCameraAzimuth, lerpAngle } from './isoMath';
 
+import type { SoccerBallSnapshot } from '../types';
+
 interface NusantaraViewport3DProps {
   schoolMap: SchoolMapData;
   playersRef: React.MutableRefObject<Record<string, RenderPlayer>>;
@@ -16,6 +18,7 @@ interface NusantaraViewport3DProps {
   emotesRef: React.MutableRefObject<Record<string, EmoteEffect>>;
   worldEffectsRef: React.MutableRefObject<WorldEffect[]>;
   moveTargetRef: React.MutableRefObject<MoveTarget | null>;
+  soccerBallRef: React.MutableRefObject<SoccerBallSnapshot | null>;
   phaseRef: React.MutableRefObject<SchoolPhase>;
   zoomRef: React.MutableRefObject<number>;
   quarterTurnsRef: React.MutableRefObject<number>;
@@ -41,6 +44,7 @@ export const NusantaraViewport3D: React.FC<NusantaraViewport3DProps> = ({
   emotesRef,
   worldEffectsRef,
   moveTargetRef,
+  soccerBallRef,
   phaseRef,
   zoomRef,
   quarterTurnsRef,
@@ -91,11 +95,11 @@ export const NusantaraViewport3D: React.FC<NusantaraViewport3DProps> = ({
       sunLight.castShadow = true;
       sunLight.shadow.mapSize.set(1024, 1024);
       sunLight.shadow.camera.near = 2;
-      sunLight.shadow.camera.far = 90;
-      sunLight.shadow.camera.left = -26;
-      sunLight.shadow.camera.right = 26;
-      sunLight.shadow.camera.top = 26;
-      sunLight.shadow.camera.bottom = -26;
+      sunLight.shadow.camera.far = 110;
+      sunLight.shadow.camera.left = -32;
+      sunLight.shadow.camera.right = 32;
+      sunLight.shadow.camera.top = 32;
+      sunLight.shadow.camera.bottom = -32;
       sunLight.shadow.bias = -0.0008;
     }
     scene.add(sunLight);
@@ -106,8 +110,8 @@ export const NusantaraViewport3D: React.FC<NusantaraViewport3DProps> = ({
 
     // Orthographic Isometric Camera
     const baseOrthoSize = 7.2;
-    const camera = new THREE.OrthographicCamera(-10, 10, 10, -10, 0.1, 140);
-    const camLook = new THREE.Vector3(16, 0.65, 22);
+    const camera = new THREE.OrthographicCamera(-10, 10, 10, -10, 0.1, 175);
+    const camLook = new THREE.Vector3(22, 0.65, 25);
     let currentAzimuth = getCameraAzimuth(quarterTurnsRef.current);
 
     const updateCameraFrustum = (w: number, h: number) => {
@@ -239,8 +243,8 @@ export const NusantaraViewport3D: React.FC<NusantaraViewport3DProps> = ({
         camLook.z += (me.renderWy - camLook.z) * followAlpha;
       } else {
         // Scenic live campus tour behind Title / Character Customizer screen
-        const tourX = 15.8 + Math.sin(timeSec * 0.22) * 3.8;
-        const tourZ = 18.5 + Math.cos(timeSec * 0.18) * 3.2;
+        const tourX = 26.5 + Math.sin(timeSec * 0.2) * 8.2;
+        const tourZ = 22.0 + Math.cos(timeSec * 0.16) * 7.5;
         camLook.x += (tourX - camLook.x) * Math.min(1, 3 * dt);
         camLook.z += (tourZ - camLook.z) * Math.min(1, 3 * dt);
       }
@@ -392,6 +396,27 @@ export const NusantaraViewport3D: React.FC<NusantaraViewport3DProps> = ({
         }
       });
 
+      // 4b. Sync Interactive 3D Soccer Ball position, bounce & roll rotation
+      const sb = soccerBallRef.current;
+      if (sb) {
+        const targetX = sb.wx;
+        const targetZ = sb.wy;
+        const targetY = 0.26 + Math.max(0, sb.z);
+        campus.soccerBallMesh.position.x += (targetX - campus.soccerBallMesh.position.x) * Math.min(1, 18 * dt);
+        campus.soccerBallMesh.position.z += (targetZ - campus.soccerBallMesh.position.z) * Math.min(1, 18 * dt);
+        campus.soccerBallMesh.position.y += (targetY - campus.soccerBallMesh.position.y) * Math.min(1, 20 * dt);
+        campus.soccerBallMesh.rotation.z -= sb.vx * dt * 2.2;
+        campus.soccerBallMesh.rotation.x += sb.vy * dt * 2.2;
+
+        campus.soccerBallShadow.position.set(
+          campus.soccerBallMesh.position.x,
+          0.048,
+          campus.soccerBallMesh.position.z
+        );
+        const sScale = Math.max(0.45, 1 - Math.max(0, sb.z) * 0.25);
+        campus.soccerBallShadow.scale.set(sScale, sScale, 1);
+      }
+
       campus.updateAnimations(timeSec);
 
       // 5. Render 3D Scene + 2D Minimap
@@ -399,7 +424,7 @@ export const NusantaraViewport3D: React.FC<NusantaraViewport3DProps> = ({
 
       const miniCtx = minimapRef.current?.getContext('2d');
       if (miniCtx) {
-        renderMinimap(miniCtx, schoolMap, playersRef.current, selfId);
+        renderMinimap(miniCtx, schoolMap, playersRef.current, selfId, soccerBallRef.current);
       }
 
       cancelNextFrame = scheduleNextFrame(renderer, isSoftwareGl, tick);
@@ -436,6 +461,7 @@ export const NusantaraViewport3D: React.FC<NusantaraViewport3DProps> = ({
     quarterTurnsRef,
     schoolMap,
     selfIdRef,
+    soccerBallRef,
     worldEffectsRef,
     zoomRef,
   ]);

@@ -6,7 +6,9 @@ import {
   CheckCircle2,
   HelpCircle,
   LayoutDashboard,
+  RotateCcw,
   RotateCw,
+  Swords,
   UserCog,
   Volume2,
   VolumeX,
@@ -18,9 +20,12 @@ import type { PlayerRole, SchoolPhase } from './schoolMap';
 import {
   getRankTitle,
   ROLE_LABELS,
+  type ChessChallengeInvite,
   type GameToast,
   type HudStats,
   type NearbyInteraction,
+  type SoccerMatchSnapshot,
+  type SoccerTeam,
 } from './types';
 
 interface ToastStackProps {
@@ -75,6 +80,7 @@ const ToastStack: React.FC<ToastStackProps> = ({ toasts, onDismiss, compact = fa
 };
 
 interface GameHudProps {
+  selfId: string | null;
   playerName: string;
   playerRole: PlayerRole;
   onlineCount: number;
@@ -90,6 +96,14 @@ interface GameHudProps {
   showControls: boolean;
   nearbyAction: NearbyInteraction | null;
   minimapRef: React.RefObject<HTMLCanvasElement | null>;
+  soccerState: SoccerMatchSnapshot | null;
+  challengeInvite: ChessChallengeInvite | null;
+  onAcceptChallenge: (invite: ChessChallengeInvite) => void;
+  onDismissChallenge: () => void;
+  onJoinSoccerTeam: (team: SoccerTeam) => void;
+  onKickSoccer: () => void;
+  onResetSoccer: () => void;
+  onOpenChess: () => void;
   onAdjustZoom: (delta: number) => void;
   onRotateCamera: () => void;
   onToggleMute: () => void;
@@ -103,6 +117,7 @@ interface GameHudProps {
 }
 
 export const GameHud: React.FC<GameHudProps> = ({
+  selfId,
   playerName,
   playerRole,
   onlineCount,
@@ -118,6 +133,14 @@ export const GameHud: React.FC<GameHudProps> = ({
   showControls,
   nearbyAction,
   minimapRef,
+  soccerState,
+  challengeInvite,
+  onAcceptChallenge,
+  onDismissChallenge,
+  onJoinSoccerTeam,
+  onKickSoccer,
+  onResetSoccer,
+  onOpenChess,
   onAdjustZoom,
   onRotateCamera,
   onToggleMute,
@@ -136,6 +159,15 @@ export const GameHud: React.FC<GameHudProps> = ({
       : phase.accent === '#059669'
       ? '#34d399'
       : '#fbbf24';
+
+  const mySoccerTeam = selfId && soccerState ? soccerState.teams[selfId] ?? null : null;
+  const inSoccerZone = zoneName === 'Lapangan Sepak Bola';
+  const showSoccerBar =
+    Boolean(soccerState) &&
+    (inSoccerZone ||
+      mySoccerTeam !== null ||
+      (soccerState?.scoreRed ?? 0) > 0 ||
+      (soccerState?.scoreBlue ?? 0) > 0);
 
   return (
     <>
@@ -180,21 +212,107 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       </div>
 
-      {/* Desktop / Tablet Top-Center: Schedule & Current Zone */}
-      <div className="hidden md:block pointer-events-auto fixed top-3.5 left-1/2 -translate-x-1/2 bg-slate-900/94 border border-slate-700/80 rounded-xl px-5 py-2 text-center shadow-lg min-w-[230px]">
-        <div className="flex items-center justify-center gap-2 text-xs font-medium text-slate-300">
-          <span className="font-semibold" style={{ color: phaseColor }}>
-            {phase.name}
-          </span>
-          <span aria-hidden="true">·</span>
-          <span className="font-mono-num text-slate-200">{phaseTimer}s</span>
+      {/* Desktop / Tablet Top-Center: Schedule & Current Zone + Optional Soccer Scoreboard */}
+      <div className="hidden md:flex flex-col items-center gap-2 fixed top-3.5 left-1/2 -translate-x-1/2 pointer-events-none">
+        <div className="pointer-events-auto bg-slate-900/94 border border-slate-700/80 rounded-xl px-5 py-2 text-center shadow-lg min-w-[240px]">
+          <div className="flex items-center justify-center gap-2 text-xs font-medium text-slate-300">
+            <span className="font-semibold" style={{ color: phaseColor }}>
+              {phase.name}
+            </span>
+            <span aria-hidden="true">·</span>
+            <span className="font-mono-num text-slate-200">{phaseTimer}s</span>
+          </div>
+          <div className="font-display font-bold text-sm text-slate-50 mt-0.5 whitespace-nowrap">
+            {zoneName}
+          </div>
+          {lobbyLabel && (
+            <div className="mt-1 inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-amber-300/90 bg-amber-500/10 border border-amber-500/30 rounded px-1.5 py-0.5">
+              🏫 Lobi {lobbyLabel}
+            </div>
+          )}
         </div>
-        <div className="font-display font-bold text-sm text-slate-50 mt-0.5 whitespace-nowrap">
-          {zoneName}
-        </div>
-        {lobbyLabel && (
-          <div className="mt-1 inline-flex items-center gap-1 text-[10px] font-semibold uppercase tracking-wide text-amber-300/90 bg-amber-500/10 border border-amber-500/30 rounded px-1.5 py-0.5">
-            🏫 Lobi {lobbyLabel}
+
+        {showSoccerBar && soccerState && (
+          <div className="pointer-events-auto bg-slate-900/95 border border-emerald-500/45 rounded-xl px-3.5 py-2 shadow-xl flex items-center gap-3 text-xs">
+            <div className="flex items-center gap-2 font-bold">
+              <span className="px-2 py-0.5 rounded bg-rose-600/30 border border-rose-500/50 text-rose-200">
+                Merah {soccerState.scoreRed}
+              </span>
+              <span className="text-slate-400 font-mono-num text-[11px]">
+                {soccerState.timeLeft}s
+              </span>
+              <span className="px-2 py-0.5 rounded bg-sky-600/30 border border-sky-500/50 text-sky-200">
+                {soccerState.scoreBlue} Biru
+              </span>
+            </div>
+
+            <div className="flex items-center gap-1 border-l border-slate-700 pl-2.5">
+              <button
+                type="button"
+                onClick={() => onJoinSoccerTeam(mySoccerTeam === 'red' ? 'spectate' : 'red')}
+                className={`px-2 py-1 rounded text-[11px] font-semibold cursor-pointer ${
+                  mySoccerTeam === 'red'
+                    ? 'bg-rose-600 text-white'
+                    : 'bg-slate-800 text-rose-300 hover:bg-slate-700'
+                }`}
+              >
+                {mySoccerTeam === 'red' ? '✓ Merah' : 'Tim Merah'}
+              </button>
+              <button
+                type="button"
+                onClick={() => onJoinSoccerTeam(mySoccerTeam === 'blue' ? 'spectate' : 'blue')}
+                className={`px-2 py-1 rounded text-[11px] font-semibold cursor-pointer ${
+                  mySoccerTeam === 'blue'
+                    ? 'bg-sky-600 text-white'
+                    : 'bg-slate-800 text-sky-300 hover:bg-slate-700'
+                }`}
+              >
+                {mySoccerTeam === 'blue' ? '✓ Biru' : 'Tim Biru'}
+              </button>
+              {inSoccerZone && (
+                <>
+                  <button
+                    type="button"
+                    onClick={onKickSoccer}
+                    className="px-2.5 py-1 rounded bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold cursor-pointer"
+                  >
+                    ⚽ Tendang
+                  </button>
+                  <button
+                    type="button"
+                    onClick={onResetSoccer}
+                    title="Kembalikan bola ke tengah lapangan"
+                    className="p-1 rounded bg-slate-800 hover:bg-slate-700 text-slate-300 cursor-pointer"
+                  >
+                    <RotateCcw className="w-3.5 h-3.5" />
+                  </button>
+                </>
+              )}
+            </div>
+          </div>
+        )}
+
+        {challengeInvite && (
+          <div className="pointer-events-auto bg-slate-900/98 border border-amber-400/70 rounded-xl px-4 py-2.5 shadow-2xl flex items-center gap-3 text-xs">
+            <Swords className="w-4 h-4 text-amber-400 shrink-0" />
+            <span className="text-slate-100">
+              <strong>{challengeInvite.fromName}</strong> mengajak duel catur di{' '}
+              <strong>Meja {challengeInvite.tableId}</strong>!
+            </span>
+            <button
+              type="button"
+              onClick={() => onAcceptChallenge(challengeInvite)}
+              className="px-2.5 py-1 rounded-md bg-amber-500 hover:bg-amber-400 text-slate-950 font-bold cursor-pointer"
+            >
+              Terima
+            </button>
+            <button
+              type="button"
+              onClick={onDismissChallenge}
+              className="p-1 text-slate-400 hover:text-white cursor-pointer"
+            >
+              <X className="w-3.5 h-3.5" />
+            </button>
           </div>
         )}
       </div>
@@ -237,6 +355,69 @@ export const GameHud: React.FC<GameHudProps> = ({
               )}
             </div>
           </div>
+
+          {showSoccerBar && soccerState && (
+            <div className="pointer-events-auto w-full bg-slate-900/95 border border-emerald-500/45 rounded-xl p-2 text-[10px] space-y-1.5 shadow-lg">
+              <div className="flex items-center justify-between font-bold">
+                <span className="text-rose-300">Merah {soccerState.scoreRed}</span>
+                <span className="text-slate-400 font-mono">{soccerState.timeLeft}s</span>
+                <span className="text-sky-300">{soccerState.scoreBlue} Biru</span>
+              </div>
+              <div className="flex items-center gap-1">
+                <button
+                  type="button"
+                  onClick={() => onJoinSoccerTeam(mySoccerTeam === 'red' ? 'spectate' : 'red')}
+                  className={`flex-1 py-1 rounded font-semibold ${
+                    mySoccerTeam === 'red' ? 'bg-rose-600 text-white' : 'bg-slate-800 text-rose-300'
+                  }`}
+                >
+                  Merah
+                </button>
+                <button
+                  type="button"
+                  onClick={() => onJoinSoccerTeam(mySoccerTeam === 'blue' ? 'spectate' : 'blue')}
+                  className={`flex-1 py-1 rounded font-semibold ${
+                    mySoccerTeam === 'blue' ? 'bg-sky-600 text-white' : 'bg-slate-800 text-sky-300'
+                  }`}
+                >
+                  Biru
+                </button>
+                {inSoccerZone && (
+                  <button
+                    type="button"
+                    onClick={onKickSoccer}
+                    className="px-2 py-1 rounded bg-emerald-600 text-white font-bold"
+                  >
+                    ⚽
+                  </button>
+                )}
+              </div>
+            </div>
+          )}
+
+          {challengeInvite && (
+            <div className="pointer-events-auto w-full bg-slate-900/96 border border-amber-400/70 rounded-xl p-2 text-[11px] space-y-1.5 shadow-xl">
+              <div className="text-amber-200 font-semibold">
+                ♟️ {challengeInvite.fromName} mengajak catur (Meja {challengeInvite.tableId})
+              </div>
+              <div className="flex gap-1.5">
+                <button
+                  type="button"
+                  onClick={() => onAcceptChallenge(challengeInvite)}
+                  className="flex-1 py-1 rounded bg-amber-500 text-slate-950 font-bold"
+                >
+                  Terima
+                </button>
+                <button
+                  type="button"
+                  onClick={onDismissChallenge}
+                  className="px-2 py-1 rounded bg-slate-800 text-slate-300"
+                >
+                  Tutup
+                </button>
+              </div>
+            </div>
+          )}
 
           <ToastStack toasts={toasts} onDismiss={onDismissToast} compact />
         </div>
@@ -319,13 +500,22 @@ export const GameHud: React.FC<GameHudProps> = ({
             </button>
           </div>
 
-          <button
-            type="button"
-            onClick={onOpenStudy}
-            className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 border border-emerald-400/50 text-white font-semibold text-xs shadow-lg transition-colors cursor-pointer whitespace-nowrap"
-          >
-            📚 Modul &amp; Tugas
-          </button>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={onOpenChess}
+              className="px-2.5 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-500 border border-amber-400/50 text-white font-semibold text-xs shadow-lg transition-colors cursor-pointer whitespace-nowrap"
+            >
+              ♟️ Catur
+            </button>
+            <button
+              type="button"
+              onClick={onOpenStudy}
+              className="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 border border-emerald-400/50 text-white font-semibold text-xs shadow-lg transition-colors cursor-pointer whitespace-nowrap"
+            >
+              📚 Modul
+            </button>
+          </div>
         </div>
       </div>
 
@@ -418,16 +608,6 @@ export const GameHud: React.FC<GameHudProps> = ({
           </div>
         </div>
 
-        {isTouch && (
-          <button
-            type="button"
-            onClick={onOpenStudy}
-            className="px-3.5 py-2 rounded-lg bg-emerald-600 hover:bg-emerald-500 border border-emerald-400/50 text-white font-semibold text-xs shadow-lg transition-colors cursor-pointer whitespace-nowrap"
-          >
-            📚 Modul &amp; Tugas
-          </button>
-        )}
-
         {showControls && (
           <div className="w-60 bg-slate-900/96 border border-slate-700/80 rounded-xl p-3 text-xs text-slate-300 space-y-1 shadow-xl">
             <div className="font-semibold text-slate-100 mb-1">Panduan Kontrol 3D</div>
@@ -435,9 +615,9 @@ export const GameHud: React.FC<GameHudProps> = ({
             <div>Q — Putar Sudut Kamera 90°</div>
             <div>Shift — Lari Cepat</div>
             <div>Spasi — Lompat</div>
-            <div>E — Interaksi / Duduk</div>
-            <div>1–4 — Emote Cepat</div>
-            <div>Enter — Buka Chat</div>
+            <div>E — Interaksi / Catur / Tendang Bola</div>
+            <div>1–6 — Emote Cepat</div>
+            <div>Enter — Buka Live Chat</div>
             <div>Scroll Mouse — Zoom Kamera</div>
           </div>
         )}
@@ -460,7 +640,7 @@ export const GameHud: React.FC<GameHudProps> = ({
           </div>
           <div>Joystick — Jalan</div>
           <div>Sprint / Lompat — Tombol kanan</div>
-          <div>Aksi [E] — Interaksi objek</div>
+          <div>Aksi [E] — Catur / Tendang Bola</div>
         </div>
       )}
 
@@ -475,16 +655,26 @@ export const GameHud: React.FC<GameHudProps> = ({
         </button>
       )}
 
-      {/* Desktop Bottom-Right Dock: Modul & Tugas */}
+      {/* Desktop Bottom-Right Dock: Arena Catur & Modul & Tugas */}
       {!isTouch && (
-        <button
-          type="button"
-          onClick={onOpenStudy}
-          className="hidden md:inline-flex pointer-events-auto fixed bottom-3.5 right-3.5 px-4 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 border border-emerald-400/50 text-white font-semibold text-sm shadow-xl transition-colors cursor-pointer whitespace-nowrap"
-        >
-          📚 Modul &amp; Tugas
-        </button>
+        <div className="hidden md:flex items-center gap-2 pointer-events-auto fixed bottom-3.5 right-3.5">
+          <button
+            type="button"
+            onClick={onOpenChess}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-lg bg-amber-600 hover:bg-amber-500 border border-amber-400/50 text-white font-semibold text-sm shadow-xl transition-colors cursor-pointer whitespace-nowrap"
+          >
+            ♟️ Arena Catur
+          </button>
+          <button
+            type="button"
+            onClick={onOpenStudy}
+            className="inline-flex items-center gap-1.5 px-4 py-2.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 border border-emerald-400/50 text-white font-semibold text-sm shadow-xl transition-colors cursor-pointer whitespace-nowrap"
+          >
+            📚 Modul &amp; Tugas
+          </button>
+        </div>
       )}
     </>
   );
 };
+

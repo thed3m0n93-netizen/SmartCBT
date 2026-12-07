@@ -211,6 +211,16 @@ export function drawWorldObject(
       ctx.fillRect(sx + 1, sy - 77.5 + wave * 0.3, 28, 9.5);
       break;
     }
+    case 'chess_table':
+      drawIsoBox(ctx, sx, sy, 0.78, 17, '#78350f', '#92400e', '#451a03');
+      ctx.fillStyle = '#fef3c7';
+      ctx.fillRect(sx - 8, sy - 6, 8, 5);
+      ctx.fillStyle = '#1e293b';
+      ctx.fillRect(sx, sy - 6, 8, 5);
+      break;
+    case 'soccer_goal':
+      drawIsoBox(ctx, sx, sy, 0.96, 36, '#f8fafc', '#cbd5e1', '#94a3b8');
+      break;
   }
 }
 

@@ -3,8 +3,10 @@ import { MAP_SIZE, type FloorType, type ObjectType, type SchoolMapData } from '.
 import {
   createCanvasTexture,
   createChalkboardTexture,
+  createChessBoardTexture,
   createFlagTexture,
   createGrassGroundTexture,
+  createSoccerBallTexture,
 } from './glUtils';
 
 export interface CampusWorld3D {
@@ -12,6 +14,8 @@ export interface CampusWorld3D {
   flagMesh: THREE.Mesh;
   moveRing: THREE.Mesh;
   ballPool: THREE.Mesh[];
+  soccerBallMesh: THREE.Mesh;
+  soccerBallShadow: THREE.Mesh;
   updateAnimations: (timeSec: number) => void;
   dispose: () => void;
 }
@@ -25,6 +29,9 @@ const FLOOR_PALETTE: Record<FloorType, [string, string]> = {
   kantin_floor: ['#e0f2fe', '#c8e9fd'],
   court: ['#ea580c', '#dc4e09'],
   court_key: ['#0ea5e9', '#0284c7'],
+  chess_plaza: ['#e6d5bc', '#d8c3a5'],
+  soccer_turf: ['#22c55e', '#16a34a'],
+  track: ['#e11d48', '#be123c'],
 };
 
 function makeStdMat(
@@ -82,9 +89,10 @@ export function buildCampus3D(map: SchoolMapData, castShadow: boolean): CampusWo
     return t;
   };
 
-  // 1. Extended Ground Surround (-40..+72) so edges never appear as a floating slab
+  // 1. Extended Ground Surround so 44x44 campus never looks like a floating slab
   const grassTex = trackTex(createGrassGroundTexture());
-  const surroundGeo = trackGeo(new THREE.PlaneGeometry(140, 140));
+  grassTex.repeat.set(40, 40);
+  const surroundGeo = trackGeo(new THREE.PlaneGeometry(220, 220));
   surroundGeo.rotateX(-Math.PI / 2);
   const surroundMat = trackMat(
     new THREE.MeshStandardMaterial({
@@ -100,9 +108,9 @@ export function buildCampus3D(map: SchoolMapData, castShadow: boolean): CampusWo
 
   // Subtle entrance road extension south of main gate
   const roadMat = trackMat(makeStdMat('#94a3b8', 0.85, 0.04));
-  const roadGeo = trackGeo(new THREE.BoxGeometry(4.2, 0.03, 22));
+  const roadGeo = trackGeo(new THREE.BoxGeometry(4.2, 0.03, 24));
   const outerRoad = new THREE.Mesh(roadGeo, roadMat);
-  outerRoad.position.set(16, -0.005, 42.5);
+  outerRoad.position.set(16, -0.005, MAP_SIZE + 11.5);
   outerRoad.receiveShadow = castShadow;
   group.add(outerRoad);
 
@@ -177,6 +185,42 @@ export function buildCampus3D(map: SchoolMapData, castShadow: boolean): CampusWo
   centerCircle.position.set(25.5, 0.052, 21);
   group.add(centerCircle);
 
+  // Soccer Stadium Pitch Markings (x: 31..42, z: 15..40 -> turf 31.25..41.75, 15.55..39.45)
+  const addSoccerLine = (x: number, z: number, w: number, d: number) => {
+    const m = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(w, 0.014, d)), lineMat);
+    m.position.set(x, 0.049, z);
+    group.add(m);
+  };
+  // Sidelines & Goal lines
+  addSoccerLine(31.25, 27.5, 0.12, 24.0);
+  addSoccerLine(41.75, 27.5, 0.12, 24.0);
+  addSoccerLine(36.5, 15.55, 10.6, 0.12);
+  addSoccerLine(36.5, 39.45, 10.6, 0.12);
+  // Halfway line
+  addSoccerLine(36.5, 27.5, 10.5, 0.12);
+  // Center kickoff circle & spot
+  const soccerCircle = new THREE.Mesh(
+    trackGeo(new THREE.RingGeometry(1.85, 1.98, 32)),
+    lineMat
+  );
+  soccerCircle.rotation.x = -Math.PI / 2;
+  soccerCircle.position.set(36.5, 0.053, 27.5);
+  const kickoffSpot = new THREE.Mesh(
+    trackGeo(new THREE.CircleGeometry(0.18, 16)),
+    lineMat
+  );
+  kickoffSpot.rotation.x = -Math.PI / 2;
+  kickoffSpot.position.set(36.5, 0.054, 27.5);
+  group.add(soccerCircle, kickoffSpot);
+  // North Penalty Box (z: 15.55..18.95)
+  addSoccerLine(36.5, 18.95, 5.8, 0.1);
+  addSoccerLine(33.6, 17.25, 0.1, 3.4);
+  addSoccerLine(39.4, 17.25, 0.1, 3.4);
+  // South Penalty Box (z: 36.05..39.45)
+  addSoccerLine(36.5, 36.05, 5.8, 0.1);
+  addSoccerLine(33.6, 37.75, 0.1, 3.4);
+  addSoccerLine(39.4, 37.75, 0.1, 3.4);
+
   // Room label floor plaques / trim cornice for visual depth
   const corniceMat = trackMat(makeStdMat('#334155', 0.55, 0.15));
   const roomBounds = [
@@ -198,6 +242,56 @@ export function buildCampus3D(map: SchoolMapData, castShadow: boolean): CampusWo
     const eBeam = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.24, 0.12, d + 0.15)), corniceMat);
     eBeam.position.set(rb.x2 + 0.5, beamH, cz);
     group.add(nBeam, wBeam, eBeam);
+  });
+
+  // Stadium Floodlights at the 4 corners of Lapangan Sepak Bola
+  const floodPoleMat = trackMat(makeStdMat('#475569', 0.4, 0.65));
+  const floodGlowMat = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xfef9c3,
+      emissive: 0xfde047,
+      emissiveIntensity: 0.9,
+      roughness: 0.2,
+    })
+  );
+  const floodCorners: [number, number, number][] = [
+    [30.5, 14.8, Math.PI / 4],
+    [42.4, 14.8, -Math.PI / 4],
+    [30.5, 40.2, (3 * Math.PI) / 4],
+    [42.4, 40.2, -(3 * Math.PI) / 4],
+  ];
+  floodCorners.forEach(([fx, fz, yaw]) => {
+    const tower = new THREE.Group();
+    tower.position.set(fx, 0.04, fz);
+    tower.rotation.y = yaw;
+    const mast = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.08, 0.12, 3.8, 8)), floodPoleMat);
+    mast.position.y = 1.9;
+    mast.castShadow = castShadow;
+    const head = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.75, 0.28, 0.18)), floodPoleMat);
+    head.position.set(0, 3.82, 0.08);
+    const lamp = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.64, 0.18, 0.05)), floodGlowMat);
+    lamp.position.set(0, 3.82, 0.18);
+    tower.add(mast, head, lamp);
+    group.add(tower);
+  });
+
+  // Corner Flags around Soccer Pitch
+  const cornerFlagMat = trackMat(makeStdMat('#ef4444', 0.5, 0.1));
+  const cornerFlagPoleMat = trackMat(makeStdMat('#f8fafc', 0.3, 0.4));
+  [
+    [31.25, 15.55],
+    [41.75, 15.55],
+    [31.25, 39.45],
+    [41.75, 39.45],
+  ].forEach(([cfx, cfz]) => {
+    const cf = new THREE.Group();
+    cf.position.set(cfx, 0.04, cfz);
+    const post = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.022, 0.022, 0.72, 6)), cornerFlagPoleMat);
+    post.position.y = 0.36;
+    const pennant = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.24, 0.15, 0.02)), cornerFlagMat);
+    pennant.position.set(0.12, 0.64, 0);
+    cf.add(post, pennant);
+    group.add(cf);
   });
 
   // Shared Materials for Objects
@@ -236,6 +330,19 @@ export function buildCampus3D(map: SchoolMapData, castShadow: boolean): CampusWo
       roughness: 0.65,
       metalness: 0.02,
       side: THREE.DoubleSide,
+    })
+  );
+  const matChessTex = trackTex(createChessBoardTexture());
+  const matChessFace = trackMat(
+    new THREE.MeshStandardMaterial({ map: matChessTex, roughness: 0.45, metalness: 0.08 })
+  );
+  const matChessWhitePiece = trackMat(makeStdMat('#fef3c7', 0.35, 0.1));
+  const matChessBlackPiece = trackMat(makeStdMat('#1e293b', 0.35, 0.15));
+  const matGoalNet = trackMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xf8fafc,
+      wireframe: true,
+      roughness: 0.65,
     })
   );
 
@@ -587,6 +694,127 @@ export function buildCampus3D(map: SchoolMapData, castShadow: boolean): CampusWo
       lantern.position.y = 2.62;
       pillar.add(base, col, lantern);
       group.add(pillar);
+      return;
+    }
+
+    if (type === 'chess_table') {
+      const table = new THREE.Group();
+      table.position.set(cx, floorY, cz);
+      const basePlate = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.28, 0.34, 0.08, 12)), matSteel);
+      basePlate.position.y = 0.04;
+      const ped = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.09, 0.12, 0.48, 10)), matSteel);
+      ped.position.y = 0.28;
+      ped.castShadow = castShadow;
+      const rim = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.92, 0.08, 0.92)), matWood);
+      rim.position.y = 0.54;
+      rim.castShadow = castShadow;
+      rim.receiveShadow = castShadow;
+      const boardSurface = new THREE.Mesh(trackGeo(new THREE.BoxGeometry(0.74, 0.02, 0.74)), matChessFace);
+      boardSurface.position.y = 0.59;
+      // Decorative miniature chess pieces on the 3D table
+      const wKingBody = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.035, 0.05, 0.14, 8)), matChessWhitePiece);
+      wKingBody.position.set(-0.14, 0.67, 0.12);
+      const wKingHead = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.035, 8, 8)), matChessWhitePiece);
+      wKingHead.position.set(-0.14, 0.76, 0.12);
+      const bQueenBody = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.035, 0.05, 0.14, 8)), matChessBlackPiece);
+      bQueenBody.position.set(0.14, 0.67, -0.14);
+      const bQueenHead = new THREE.Mesh(trackGeo(new THREE.SphereGeometry(0.035, 8, 8)), matChessBlackPiece);
+      bQueenHead.position.set(0.14, 0.76, -0.14);
+      const wPawn = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.025, 0.035, 0.09, 8)), matChessWhitePiece);
+      wPawn.position.set(0.05, 0.645, 0.08);
+      const bPawn = new THREE.Mesh(trackGeo(new THREE.CylinderGeometry(0.025, 0.035, 0.09, 8)), matChessBlackPiece);
+      bPawn.position.set(-0.05, 0.645, -0.05);
+      table.add(
+        basePlate,
+        ped,
+        rim,
+        boardSurface,
+        wKingBody,
+        wKingHead,
+        bQueenBody,
+        bQueenHead,
+        wPawn,
+        bPawn
+      );
+      group.add(table);
+      return;
+    }
+
+    if (type === 'soccer_goal') {
+      const goal = new THREE.Group();
+      // Place goal frame right on goal line (wy 15 -> z 15.55, wy 39 -> z 39.45)
+      const isNorthGoal = wy < 27;
+      const lineZ = isNorthGoal ? 15.55 : 39.45;
+      const backDir = isNorthGoal ? -1 : 1;
+      goal.position.set(36.5, floorY, lineZ);
+
+      const postH = 1.45;
+      const halfW = 1.7; // 3.4m goal mouth matching SOCCER_BOUNDS 34.8..38.2
+      const depth = 0.88;
+
+      const postGeo = trackGeo(new THREE.CylinderGeometry(0.055, 0.055, postH, 10));
+      const leftPost = new THREE.Mesh(postGeo, matChrome);
+      leftPost.position.set(-halfW, postH / 2, 0);
+      leftPost.castShadow = castShadow;
+      const rightPost = new THREE.Mesh(postGeo, matChrome);
+      rightPost.position.set(halfW, postH / 2, 0);
+      rightPost.castShadow = castShadow;
+
+      const crossbar = new THREE.Mesh(
+        trackGeo(new THREE.CylinderGeometry(0.055, 0.055, halfW * 2 + 0.1, 10)),
+        matChrome
+      );
+      crossbar.rotation.z = Math.PI / 2;
+      crossbar.position.set(0, postH, 0);
+      crossbar.castShadow = castShadow;
+
+      // Back top bar & rear ground stanchions
+      const backLeft = new THREE.Mesh(postGeo, matChrome);
+      backLeft.position.set(-halfW, postH / 2, backDir * depth);
+      const backRight = new THREE.Mesh(postGeo, matChrome);
+      backRight.position.set(halfW, postH / 2, backDir * depth);
+      const sideTopGeo = trackGeo(new THREE.CylinderGeometry(0.04, 0.04, depth, 8));
+      const topSideL = new THREE.Mesh(sideTopGeo, matChrome);
+      topSideL.rotation.x = Math.PI / 2;
+      topSideL.position.set(-halfW, postH, (backDir * depth) / 2);
+      const topSideR = new THREE.Mesh(sideTopGeo, matChrome);
+      topSideR.rotation.x = Math.PI / 2;
+      topSideR.position.set(halfW, postH, (backDir * depth) / 2);
+
+      // Net cage
+      const backNet = new THREE.Mesh(
+        trackGeo(new THREE.PlaneGeometry(halfW * 2, postH, 12, 6)),
+        matGoalNet
+      );
+      backNet.position.set(0, postH / 2, backDir * depth);
+      const sideNetGeo = trackGeo(new THREE.PlaneGeometry(depth, postH, 5, 6));
+      const sideNetL = new THREE.Mesh(sideNetGeo, matGoalNet);
+      sideNetL.rotation.y = Math.PI / 2;
+      sideNetL.position.set(-halfW, postH / 2, (backDir * depth) / 2);
+      const sideNetR = new THREE.Mesh(sideNetGeo, matGoalNet);
+      sideNetR.rotation.y = Math.PI / 2;
+      sideNetR.position.set(halfW, postH / 2, (backDir * depth) / 2);
+      const roofNet = new THREE.Mesh(
+        trackGeo(new THREE.PlaneGeometry(halfW * 2, depth, 12, 4)),
+        matGoalNet
+      );
+      roofNet.rotation.x = Math.PI / 2;
+      roofNet.position.set(0, postH, (backDir * depth) / 2);
+
+      goal.add(
+        leftPost,
+        rightPost,
+        crossbar,
+        backLeft,
+        backRight,
+        topSideL,
+        topSideR,
+        backNet,
+        sideNetL,
+        sideNetR,
+        roofNet
+      );
+      group.add(goal);
     }
   };
 
@@ -597,12 +825,13 @@ export function buildCampus3D(map: SchoolMapData, castShadow: boolean): CampusWo
     }
   }
 
-  // Grand School Gate Archway spanning across gate pillars (x:13..18, y:31)
+  // Grand School Gate Archway spanning across gate pillars (x:13..18, y:MAP_SIZE-1)
+  const gateZ = MAP_SIZE - 0.5;
   const archBeam = new THREE.Mesh(
     trackGeo(new THREE.BoxGeometry(5.8, 0.54, 0.56)),
     trackMat(makeStdMat('#0f172a', 0.4, 0.35))
   );
-  archBeam.position.set(16, 2.55, 31.5);
+  archBeam.position.set(16, 2.55, gateZ);
   archBeam.castShadow = castShadow;
   const signTex = trackTex(
     createCanvasTexture(512, 96, (ctx, w, h) => {
@@ -623,9 +852,9 @@ export function buildCampus3D(map: SchoolMapData, castShadow: boolean): CampusWo
   );
   const archSignGeo = trackGeo(new THREE.PlaneGeometry(4.8, 0.42));
   const archSignFront = new THREE.Mesh(archSignGeo, archSignMat);
-  archSignFront.position.set(16, 2.55, 31.79);
+  archSignFront.position.set(16, 2.55, gateZ + 0.29);
   const archSignBack = new THREE.Mesh(archSignGeo, archSignMat);
-  archSignBack.position.set(16, 2.55, 31.21);
+  archSignBack.position.set(16, 2.55, gateZ - 0.29);
   archSignBack.rotation.y = Math.PI;
   group.add(archBeam, archSignFront, archSignBack);
 
@@ -667,21 +896,22 @@ export function buildCampus3D(map: SchoolMapData, castShadow: boolean): CampusWo
     group.add(brickInst, capInst);
   }
 
-  // Outer campus perimeter trees for natural framing outside the school fence
+  // Outer campus perimeter trees for natural framing outside the 44x44 school fence
   const outerTrees: [number, number][] = [
-    [-3.5, 4],
-    [-4.2, 14],
-    [-3.5, 25],
-    [35.5, 5],
-    [36.2, 16],
-    [35.5, 27],
-    [5, -3.8],
-    [16, -4.2],
-    [27, -3.8],
-    [8, 35.5],
-    [24, 35.5],
+    [-3.5, 5],
+    [-4.2, 18],
+    [-3.5, 33],
+    [MAP_SIZE + 3.5, 6],
+    [MAP_SIZE + 4.2, 20],
+    [MAP_SIZE + 3.5, 34],
+    [7, -3.8],
+    [22, -4.2],
+    [36, -3.8],
+    [8, MAP_SIZE + 3.5],
+    [25, MAP_SIZE + 3.5],
+    [37, MAP_SIZE + 3.8],
   ];
-  outerTrees.forEach(([ox, oz], idx) => addTreeAt(ox, oz, 1.1 + (idx % 2) * 0.22));
+  outerTrees.forEach(([ox, oz], idx) => addTreeAt(ox, oz, 1.15 + (idx % 2) * 0.22));
 
   // Click-to-move Ground Ring
   const moveRingGeo = trackGeo(new THREE.RingGeometry(0.24, 0.36, 24));
@@ -710,6 +940,31 @@ export function buildCampus3D(map: SchoolMapData, castShadow: boolean): CampusWo
     group.add(m);
     return m;
   });
+
+  // Live Interactive 3D Soccer Ball + Ground Shadow Disc
+  const soccerTex = trackTex(createSoccerBallTexture());
+  const soccerBallGeo = trackGeo(new THREE.SphereGeometry(0.22, 16, 14));
+  const soccerBallMat = trackMat(
+    new THREE.MeshStandardMaterial({ map: soccerTex, roughness: 0.42, metalness: 0.05 })
+  );
+  const soccerBallMesh = new THREE.Mesh(soccerBallGeo, soccerBallMat);
+  soccerBallMesh.position.set(36.5, 0.26, 27.5);
+  soccerBallMesh.castShadow = castShadow;
+  group.add(soccerBallMesh);
+
+  const soccerShadowGeo = trackGeo(new THREE.CircleGeometry(0.25, 16));
+  soccerShadowGeo.rotateX(-Math.PI / 2);
+  const soccerShadowMat = trackMat(
+    new THREE.MeshBasicMaterial({
+      color: 0x0f172a,
+      transparent: true,
+      opacity: 0.32,
+      depthWrite: false,
+    })
+  );
+  const soccerBallShadow = new THREE.Mesh(soccerShadowGeo, soccerShadowMat);
+  soccerBallShadow.position.set(36.5, 0.048, 27.5);
+  group.add(soccerBallShadow);
 
   // Fallback placeholder mesh if flagpole missing
   const safeFlagMesh =
@@ -745,6 +1000,8 @@ export function buildCampus3D(map: SchoolMapData, castShadow: boolean): CampusWo
     flagMesh: safeFlagMesh,
     moveRing,
     ballPool,
+    soccerBallMesh,
+    soccerBallShadow,
     updateAnimations,
     dispose: () => {
       ownedGeos.forEach((g) => g.dispose());

@@ -1,4 +1,4 @@
-export const MAP_SIZE = 32;
+export const MAP_SIZE = 44;
 export const TILE_W = 68;
 export const TILE_H = 34;
 
@@ -10,7 +10,10 @@ export type FloorType =
   | 'lib_floor'
   | 'kantin_floor'
   | 'court'
-  | 'court_key';
+  | 'court_key'
+  | 'chess_plaza'
+  | 'soccer_turf'
+  | 'track';
 
 export type ObjectType =
   | 'wall'
@@ -28,7 +31,9 @@ export type ObjectType =
   | 'flagpole'
   | 'podium'
   | 'bench'
-  | 'gate';
+  | 'gate'
+  | 'chess_table'
+  | 'soccer_goal';
 
 export type PlayerRole = 'sma' | 'smp' | 'osis' | 'guru';
 export type HairStyle =
@@ -103,6 +108,32 @@ export const SCHEDULES: SchoolPhase[] = [
   },
 ];
 
+export const CHESS_TABLES = [
+  { tableId: 1, label: 'Meja Catur 1', tx: 33, ty: 5 },
+  { tableId: 2, label: 'Meja Catur 2', tx: 38, ty: 5 },
+  { tableId: 3, label: 'Meja Catur 3', tx: 35, ty: 8 },
+] as const;
+
+export const SOCCER_BOUNDS = {
+  minX: 31.2,
+  maxX: 41.8,
+  minY: 15.5,
+  maxY: 39.5,
+  goalMinX: 34.8,
+  goalMaxX: 38.2,
+  centerX: 36.5,
+  centerY: 27.5,
+} as const;
+
+export function getChessTableAt(tx: number, ty: number): number | null {
+  const found = CHESS_TABLES.find((t) => t.tx === tx && t.ty === ty);
+  return found ? found.tableId : null;
+}
+
+export function isInsideSoccerPitch(wx: number, wy: number): boolean {
+  return wx >= 30.8 && wx <= 42.2 && wy >= 14.8 && wy <= 40.2;
+}
+
 export interface SchoolMapData {
   floor: FloorType[][];
   objects: (ObjectType | null)[][];
@@ -128,7 +159,9 @@ export function buildSchoolMap(): SchoolMapData {
   const fillFloor = (x1: number, y1: number, x2: number, y2: number, type: FloorType) => {
     for (let y = y1; y <= y2; y++) {
       for (let x = x1; x <= x2; x++) {
-        floor[y][x] = type;
+        if (x >= 0 && y >= 0 && x < MAP_SIZE && y < MAP_SIZE) {
+          floor[y][x] = type;
+        }
       }
     }
   };
@@ -139,7 +172,7 @@ export function buildSchoolMap(): SchoolMapData {
     solid[y][x] = isSolid;
   };
 
-  // 1. Pagar Keliling Sekolah
+  // 1. Pagar Keliling Sekolah (44x44)
   for (let i = 0; i < MAP_SIZE; i++) {
     placeObj(i, 0, 'brick_wall', true);
     placeObj(0, i, 'brick_wall', true);
@@ -147,18 +180,24 @@ export function buildSchoolMap(): SchoolMapData {
     if (i < 14 || i > 17) placeObj(i, MAP_SIZE - 1, 'brick_wall', true);
   }
 
-  // Gerbang Utama & Jalan Masuk
-  fillFloor(14, 26, 17, 31, 'paving');
-  placeObj(13, 31, 'gate', true);
-  placeObj(18, 31, 'gate', true);
-  placeObj(13, 29, 'flower', false);
-  placeObj(18, 29, 'flower', false);
+  // Gerbang Utama Selatan & Jalan Masuk (y: 26..43)
+  const gateY = MAP_SIZE - 1;
+  fillFloor(14, 26, 17, gateY, 'paving');
+  placeObj(13, gateY, 'gate', true);
+  placeObj(18, gateY, 'gate', true);
+  placeObj(13, gateY - 2, 'flower', false);
+  placeObj(18, gateY - 2, 'flower', false);
 
-  // 2. Koridor Utama (x: 2..29, y: 11..13)
-  fillFloor(2, 11, 29, 13, 'corridor');
+  // Jalan penghubung timur-barat selatan menuju Lapangan Sepak Bola
+  fillFloor(14, 40, 41, 41, 'paving');
+  fillFloor(30, 14, 30, 41, 'paving');
+
+  // 2. Koridor Utama diperluas (x: 2..41, y: 11..13)
+  fillFloor(2, 11, 41, 13, 'corridor');
   // Loker di koridor
   placeObj(12, 11, 'locker', true);
   placeObj(23, 11, 'locker', true);
+  placeObj(31, 11, 'locker', true);
 
   // 3. Ruang Kelas IPA (x: 2..11, y: 2..10)
   fillFloor(2, 2, 11, 10, 'class_floor');
@@ -174,7 +213,6 @@ export function buildSchoolMap(): SchoolMapData {
   placeObj(7, 2, 'board', true);
   placeObj(4, 4, 'desk', true); // Meja guru
   placeObj(4, 3, 'chair', false);
-  // Bangku siswa
   [4, 6, 9].forEach((bx) => {
     [6, 8].forEach((by) => {
       placeObj(bx, by, 'desk', true);
@@ -246,18 +284,54 @@ export function buildSchoolMap(): SchoolMapData {
   placeObj(25, 15, 'hoop', true);
   placeObj(25, 26, 'hoop', true);
 
-  // 9. Taman & Pepohonan
+  // 9. Paviliun & Taman Catur (x: 31..41, y: 2..10)
+  fillFloor(31, 2, 41, 10, 'chess_plaza');
+  CHESS_TABLES.forEach((tbl) => {
+    placeObj(tbl.tx, tbl.ty, 'chess_table', true);
+    placeObj(tbl.tx - 1, tbl.ty, 'chair', false);
+    placeObj(tbl.tx + 1, tbl.ty, 'chair', false);
+  });
+  placeObj(40, 4, 'bench', false);
+  placeObj(40, 7, 'bench', false);
+  placeObj(31, 2, 'tree', true);
+  placeObj(41, 2, 'tree', true);
+  placeObj(32, 2, 'flower', false);
+  placeObj(40, 2, 'flower', false);
+  placeObj(31, 9, 'flower', false);
+  placeObj(41, 9, 'flower', false);
+
+  // 10. Stadion & Lapangan Sepak Bola (x: 31..41, y: 15..39)
+  fillFloor(31, 15, 41, 39, 'soccer_turf');
+  placeObj(36, 15, 'soccer_goal', false);
+  placeObj(36, 39, 'soccer_goal', false);
+  // Bangku penonton di sisi barat lapangan
+  [18, 22, 27, 32, 36].forEach((sy) => placeObj(30, sy, 'bench', false));
+
+  // 11. Lintasan Lari & Taman Selatan (y: 28..41, x: 2..29)
+  fillFloor(3, 29, 11, 38, 'track');
+  fillFloor(5, 31, 9, 36, 'grass');
+  fillFloor(20, 29, 28, 38, 'track');
+  fillFloor(22, 31, 26, 36, 'grass');
+  placeObj(7, 33, 'bench', false);
+  placeObj(24, 33, 'bench', false);
+
+  // 12. Taman & Pepohonan Campus
   const trees: [number, number][] = [
     [2, 27],
-    [5, 28],
-    [9, 27],
     [11, 22],
     [11, 26],
     [21, 28],
-    [25, 29],
     [28, 28],
     [20, 14],
     [11, 14],
+    [6, 32],
+    [8, 35],
+    [23, 32],
+    [25, 35],
+    [3, 40],
+    [10, 40],
+    [21, 41],
+    [28, 41],
   ];
   trees.forEach(([tx, ty]) => placeObj(tx, ty, 'tree', true));
 
@@ -268,6 +342,10 @@ export function buildSchoolMap(): SchoolMapData {
     [18, 14],
     [22, 14],
     [28, 14],
+    [13, 31],
+    [18, 31],
+    [13, 36],
+    [18, 36],
   ];
   flowers.forEach(([fx, fy]) => placeObj(fx, fy, 'flower', false));
 
@@ -278,10 +356,15 @@ export function getZoneName(wx: number, wy: number): string {
   if (wx >= 2 && wx <= 11 && wy >= 2 && wy <= 10) return 'Ruang Kelas IPA';
   if (wx >= 13 && wx <= 22 && wy >= 2 && wy <= 10) return 'Perpustakaan';
   if (wx >= 24 && wx <= 29 && wy >= 2 && wy <= 10) return 'Ruang Guru & OSIS';
+  if (wx >= 31 && wx <= 41 && wy >= 2 && wy <= 10) return 'Paviliun & Taman Catur';
   if (wx >= 2 && wx <= 10 && wy >= 15 && wy <= 24) return 'Kantin Sekolah';
   if (wx >= 21 && wx <= 29 && wy >= 15 && wy <= 26) return 'Lapangan Basket';
   if (wx >= 12 && wx <= 19 && wy >= 14 && wy <= 25) return 'Halaman Upacara';
-  if (wy >= 11 && wy <= 13 && wx >= 2 && wx <= 29) return 'Koridor Utama';
+  if (wx >= 30.8 && wx <= 42.2 && wy >= 14.8 && wy <= 40.2) return 'Lapangan Sepak Bola';
+  if (wy >= 11 && wy <= 13 && wx >= 2 && wx <= 41) return 'Koridor Utama';
+  if (wy >= 28 && wy <= 41 && ((wx >= 2 && wx <= 12) || (wx >= 19 && wx <= 29))) {
+    return 'Lintasan Lari & Taman Selatan';
+  }
   return 'Taman & Gerbang Sekolah';
 }
 

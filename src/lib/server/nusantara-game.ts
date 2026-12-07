@@ -31,6 +31,7 @@ import {
   QUIZ_BANK,
   SCHEDULES,
   buildSchoolMap,
+  getZoneName,
   type BagStyle,
   type Direction,
   type EyeStyle,
@@ -41,6 +42,10 @@ import {
   type PlayerState,
   type ShoeStyle,
 } from "../../game/nusantara/schoolMap.js";
+import type { ChessPieceType, ChessSquare } from "../../game/nusantara/chessEngine.js";
+import type { ChatMessage, SoccerTeam } from "../../game/nusantara/types.js";
+import { NusantaraChessManager, type ChessRewardGrant } from "./nusantara-chess.js";
+import { NusantaraSoccerManager } from "./nusantara-soccer.js";
 
 export const GAME_SOCKET_PATH = "/game-socket.io";
 
@@ -252,13 +257,15 @@ function evictPreviousUserSockets(
   io: Server,
   roomRegistry: NusantaraRoomRegistry,
   userId: string,
-  currentSocketId: string
+  currentSocketId: string,
+  onEvict?: (socketId: string, room: string) => void
 ): void {
   const existingIds = roomRegistry.findSocketsByUserId(userId);
   for (const oldSocketId of existingIds) {
     if (oldSocketId === currentSocketId) continue;
     const removed = roomRegistry.removePlayer(oldSocketId);
     if (removed) {
+      onEvict?.(oldSocketId, removed.meta.room);
       emitToRoom(io, removed.meta.room, "playerLeft", oldSocketId);
       void saveGameState(removed.meta.userId, removed.player, removed.meta.classId);
     }
@@ -272,7 +279,171 @@ function evictPreviousUserSockets(
   }
 }
 
-function registerHandlers(io: Server, roomRegistry: NusantaraRoomRegistry): void {
+function registerHandlers(io: Server, roomRegistry: NusantaraRoomRegistry): () => void {
+  const chessManager = new NusantaraChessManager();
+  const soccerManager = new NusantaraSoccerManager();
+  const roomChatHistory = new Map<string, ChatMessage[]>();
+  const botTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+  const recordRoomChat = (room: string, msg: ChatMessage) => {
+    const list = roomChatHistory.get(room) ?? [];
+    list.push(msg);
+    if (list.length > 50) {
+      list.splice(0, list.length - 50);
+    }
+    roomChatHistory.set(room, list);
+  };
+
+  const emitRoomSystemChat = (room: string, text: string) => {
+    const msg: ChatMessage = {
+      id: `sys-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`,
+      text,
+      system: true,
+      timestamp: Date.now(),
+      channel: "campus",
+    };
+    recordRoomChat(room, msg);
+    emitToRoom(io, room, "systemChat", text);
+  };
+
+  const applyChessRewards = (rewards: ChessRewardGrant[]) => {
+    for (const r of rewards) {
+      const targetEntry = roomRegistry.getPlayer(r.socketId);
+      if (!targetEntry) continue;
+      targetEntry.player.xp += r.xp;
+      targetEntry.player.money += r.money;
+      io.to(r.socketId).emit("statsUpdate", {
+        xp: targetEntry.player.xp,
+        money: targetEntry.player.money,
+      });
+      io.to(r.socketId).emit("actionFeedback", {
+        ok: true,
+        message: r.reason,
+      });
+    }
+  };
+
+  const cleanupSocketGames = (socketId: string, room: string) => {
+    const chessCleanup = chessManager.cleanupPlayerDisconnect(room, socketId);
+    if (chessCleanup.changed) {
+      applyChessRewards(chessCleanup.rewards);
+      for (const msg of chessCleanup.announcements) {
+        emitRoomSystemChat(room, msg);
+      }
+      emitToRoom(io, room, "chess:state", {
+        room,
+        tables: chessCleanup.tables,
+      });
+    }
+    if (soccerManager.removePlayer(room, socketId)) {
+      emitToRoom(io, room, "soccer:state", {
+        room,
+        ...soccerManager.snapshotRoom(room),
+      });
+    }
+  };
+
+  let soccerTickCount = 0;
+  const soccerInterval = setInterval(() => {
+    if (roomRegistry.onlineCount === 0) return;
+    soccerTickCount = (soccerTickCount + 1) % 20;
+    const decrementClock = soccerTickCount === 0;
+
+    const byRoom = new Map<
+      string,
+      { id: string; name: string; wx: number; wy: number; dir: Direction; moving: boolean; sprinting: boolean }[]
+    >();
+    roomRegistry.forEachConnection((player, meta, socketId) => {
+      let arr = byRoom.get(meta.room);
+      if (!arr) {
+        arr = [];
+        byRoom.set(meta.room, arr);
+      }
+      arr.push({
+        id: socketId,
+        name: player.name,
+        wx: player.wx,
+        wy: player.wy,
+        dir: player.dir,
+        moving: player.moving,
+        sprinting: player.sprinting,
+      });
+    });
+
+    for (const [room, roomPlayers] of byRoom.entries()) {
+      const step = soccerManager.stepRoom(room, roomPlayers, 0.05, decrementClock);
+      if (step.dirty) {
+        emitToRoom(io, room, "soccer:state", {
+          room,
+          ...step.snapshot,
+        });
+      }
+      if (step.goal) {
+        emitToRoom(io, room, "soccer:goal", {
+          room,
+          ...step.goal,
+        });
+        emitRoomSystemChat(
+          room,
+          `⚽ ${step.goal.banner} · Skor: Merah ${step.goal.scoreRed} - ${step.goal.scoreBlue} Biru`
+        );
+        // Grant XP & money rewards to scorer and teammates
+        const scoringTeam = step.goal.scoringTeam;
+        const scorerId = step.goal.scorerId;
+        for (const rp of roomPlayers) {
+          const entry = roomRegistry.getPlayer(rp.id);
+          if (!entry) continue;
+          const playerTeam = step.snapshot.teams[rp.id];
+          if (rp.id === scorerId) {
+            entry.player.xp += 40;
+            entry.player.money += 1000;
+            io.to(rp.id).emit("statsUpdate", { xp: entry.player.xp, money: entry.player.money });
+            io.to(rp.id).emit("actionFeedback", { ok: true, message: "GOOOL! +40 XP & Rp 1.000" });
+          } else if (playerTeam === scoringTeam) {
+            entry.player.xp += 15;
+            entry.player.money += 300;
+            io.to(rp.id).emit("statsUpdate", { xp: entry.player.xp, money: entry.player.money });
+          }
+        }
+      }
+      if (step.matchEnded) {
+        const winnerLabel =
+          step.matchEnded.winnerTeam === "red"
+            ? "Tim Merah Menang"
+            : step.matchEnded.winnerTeam === "blue"
+            ? "Tim Biru Menang"
+            : "Pertandingan Seri";
+        emitRoomSystemChat(
+          room,
+          `🏁 Peluit Akhir Sepak Bola (${step.matchEnded.scoreRed} - ${step.matchEnded.scoreBlue}): ${winnerLabel}!`
+        );
+        if (step.matchEnded.winnerTeam !== "draw") {
+          for (const rp of roomPlayers) {
+            if (step.snapshot.teams[rp.id] === step.matchEnded.winnerTeam) {
+              const entry = roomRegistry.getPlayer(rp.id);
+              if (!entry) continue;
+              entry.player.xp += 60;
+              entry.player.money += 2500;
+              io.to(rp.id).emit("statsUpdate", { xp: entry.player.xp, money: entry.player.money });
+              io.to(rp.id).emit("actionFeedback", {
+                ok: true,
+                message: "Juara Pertandingan Sepak Bola! +60 XP & Rp 2.500",
+              });
+            }
+          }
+        }
+      }
+    }
+  }, 50);
+  soccerInterval.unref?.();
+
+  const disposeHandlers = () => {
+    clearInterval(soccerInterval);
+    for (const timer of botTimers.values()) {
+      clearTimeout(timer);
+    }
+    botTimers.clear();
+  };
   io.use((socket, next) => {
     const token = String((socket.handshake.auth as any)?.token ?? "").trim();
     const user = getSession(token || undefined);
@@ -325,6 +496,9 @@ function registerHandlers(io: Server, roomRegistry: NusantaraRoomRegistry): void
             money: alreadyJoined.player.money,
             restored: false,
           },
+          chatHistory: roomChatHistory.get(alreadyJoined.meta.room) ?? [],
+          chessTables: chessManager.snapshotRoom(alreadyJoined.meta.room),
+          soccerState: soccerManager.snapshotRoom(alreadyJoined.meta.room),
         });
         emitToRoom(io, alreadyJoined.meta.room, "playerUpdated", {
           id: socket.id,
@@ -354,7 +528,7 @@ function registerHandlers(io: Server, roomRegistry: NusantaraRoomRegistry): void
         if (!socket.connected) return;
 
         // Evict older tabs/connections of the same user only after DB verification succeeds.
-        evictPreviousUserSockets(io, roomRegistry, user.id, socket.id);
+        evictPreviousUserSockets(io, roomRegistry, user.id, socket.id, cleanupSocketGames);
 
         // NAMA SELALU dari akun — payload.name tidak pernah dibaca.
         const displayName =
@@ -368,7 +542,7 @@ function registerHandlers(io: Server, roomRegistry: NusantaraRoomRegistry): void
           Number.isFinite(savedY) &&
           isWalkableServer(savedX, savedY);
         const spawnX = useSaved ? savedX : 15.5 + (Math.random() * 1.6 - 0.8);
-        const spawnY = useSaved ? savedY : 27.5 + (Math.random() * 1.2 - 0.6);
+        const spawnY = useSaved ? savedY : 39.5 + (Math.random() * 1.2 - 0.6);
         const dir = VALID_DIRS.includes(saved?.dir as Direction)
           ? (saved?.dir as Direction)
           : "s";
@@ -432,18 +606,16 @@ function registerHandlers(io: Server, roomRegistry: NusantaraRoomRegistry): void
             money: newPlayer.money,
             restored: useSaved,
           },
+          chatHistory: roomChatHistory.get(lobby.room) ?? [],
+          chessTables: chessManager.snapshotRoom(lobby.room),
+          soccerState: soccerManager.snapshotRoom(lobby.room),
         });
 
         emitToRoomExceptSender(socket, lobby.room, "playerJoined", {
           ...newPlayer,
           room: lobby.room,
         });
-        emitToRoom(
-          io,
-          lobby.room,
-          "systemChat",
-          `${displayName} baru saja memasuki gerbang sekolah.`
-        );
+        emitRoomSystemChat(lobby.room, `${displayName} baru saja memasuki gerbang sekolah.`);
       } finally {
         roomRegistry.endJoin(socket.id);
       }
@@ -512,18 +684,46 @@ function registerHandlers(io: Server, roomRegistry: NusantaraRoomRegistry): void
 
     socket.on("chatMessage", (msg: unknown) => {
       const entry = roomRegistry.getPlayer(socket.id);
-      if (!entry || typeof msg !== "string") return;
+      if (!entry) return;
       const { player: p, meta: m } = entry;
-      const cleanMsg = msg.trim().slice(0, 90);
+
+      let rawText = "";
+      let channel: "campus" | "team" = "campus";
+      if (typeof msg === "string") {
+        rawText = msg;
+      } else if (msg && typeof msg === "object") {
+        const obj = msg as { text?: unknown; channel?: unknown };
+        rawText = typeof obj.text === "string" ? obj.text : "";
+        if (obj.channel === "team") channel = "team";
+      }
+      const cleanMsg = rawText.trim().slice(0, 200);
       if (!cleanMsg) return;
+
+      const timestamp = Date.now();
+      const zone = getZoneName(p.wx, p.wy);
+      const chatId = `${socket.id}-${timestamp}-${Math.random().toString(36).slice(2, 6)}`;
+
+      recordRoomChat(m.room, {
+        id: chatId,
+        senderId: socket.id,
+        sender: p.name,
+        role: p.role,
+        text: cleanMsg,
+        timestamp,
+        channel,
+        zone,
+      });
 
       emitToRoom(io, m.room, "chatBroadcast", {
         id: socket.id,
+        msgId: chatId,
         room: m.room,
         name: p.name,
         role: p.role,
         text: cleanMsg,
-        timestamp: Date.now(),
+        channel,
+        zone,
+        timestamp,
       });
     });
 
@@ -580,6 +780,216 @@ function registerHandlers(io: Server, roomRegistry: NusantaraRoomRegistry): void
       socket.emit("statsUpdate", { xp: p.xp, money: p.money });
     });
 
+    // ── Chess Duel Events (Room-scoped) ──
+    socket.on(
+      "chess:joinTable",
+      (payload?: { tableId?: number; preferredColor?: "w" | "b" }) => {
+        const entry = roomRegistry.getPlayer(socket.id);
+        if (!entry) return;
+        const { player: p, meta: m } = entry;
+        const tableId = Number(payload?.tableId || 1);
+        const res = chessManager.joinTable(
+          m.room,
+          tableId,
+          { socketId: socket.id, userId: m.userId, name: p.name },
+          payload?.preferredColor
+        );
+        if (!res.ok) {
+          socket.emit("actionFeedback", { ok: false, message: res.error || "Gagal duduk di meja catur." });
+          return;
+        }
+        emitToRoom(io, m.room, "chess:state", { room: m.room, tables: res.tables });
+        if (res.started) {
+          emitRoomSystemChat(m.room, `♟️ Duel Catur di Meja ${tableId} dimulai!`);
+        }
+      }
+    );
+
+    socket.on(
+      "chess:startBot",
+      (payload?: { tableId?: number; difficulty?: "easy" | "medium" }) => {
+        const entry = roomRegistry.getPlayer(socket.id);
+        if (!entry) return;
+        const { player: p, meta: m } = entry;
+        const tableId = Number(payload?.tableId || 1);
+        const res = chessManager.startBotMatch(
+          m.room,
+          tableId,
+          { socketId: socket.id, userId: m.userId, name: p.name },
+          payload?.difficulty === "easy" ? "easy" : "medium"
+        );
+        if (!res.ok) {
+          socket.emit("actionFeedback", { ok: false, message: res.error || "Tidak dapat memulai duel lawan Bot." });
+          return;
+        }
+        emitToRoom(io, m.room, "chess:state", { room: m.room, tables: res.tables });
+      }
+    );
+
+    socket.on(
+      "chess:move",
+      (payload?: {
+        tableId?: number;
+        from?: ChessSquare;
+        to?: ChessSquare;
+        promotion?: ChessPieceType;
+      }) => {
+        const entry = roomRegistry.getPlayer(socket.id);
+        if (!entry || !payload?.from || !payload?.to) return;
+        const { meta: m } = entry;
+        const tableId = Number(payload.tableId || 1);
+        const res = chessManager.makeMove(
+          m.room,
+          tableId,
+          socket.id,
+          payload.from,
+          payload.to,
+          payload.promotion
+        );
+        if (!res.ok) {
+          socket.emit("actionFeedback", { ok: false, message: res.error || "Langkah catur tidak valid." });
+          return;
+        }
+        emitToRoom(io, m.room, "chess:state", { room: m.room, tables: res.tables });
+        applyChessRewards(res.rewards);
+        if (res.announcement) {
+          emitRoomSystemChat(m.room, `♟️ ${res.announcement}`);
+        }
+
+        if (res.needsBotReply) {
+          const timerKey = `${m.room}:${tableId}`;
+          const prevTimer = botTimers.get(timerKey);
+          if (prevTimer) clearTimeout(prevTimer);
+          const timer = setTimeout(() => {
+            botTimers.delete(timerKey);
+            const botRes = chessManager.executeBotReply(m.room, tableId);
+            if (botRes.moved) {
+              emitToRoom(io, m.room, "chess:state", { room: m.room, tables: botRes.tables });
+              applyChessRewards(botRes.rewards);
+              if (botRes.announcement) {
+                emitRoomSystemChat(m.room, `♟️ ${botRes.announcement}`);
+              }
+            }
+          }, 260);
+          timer.unref?.();
+          botTimers.set(timerKey, timer);
+        }
+      }
+    );
+
+    socket.on("chess:resign", (payload?: { tableId?: number }) => {
+      const entry = roomRegistry.getPlayer(socket.id);
+      if (!entry) return;
+      const { meta: m } = entry;
+      const tableId = Number(payload?.tableId || 1);
+      const res = chessManager.resignMatch(m.room, tableId, socket.id);
+      if (!res.ok) return;
+      emitToRoom(io, m.room, "chess:state", { room: m.room, tables: res.tables });
+      applyChessRewards(res.rewards);
+      if (res.announcement) emitRoomSystemChat(m.room, `♟️ ${res.announcement}`);
+    });
+
+    socket.on("chess:rematch", (payload?: { tableId?: number }) => {
+      const entry = roomRegistry.getPlayer(socket.id);
+      if (!entry) return;
+      const { meta: m } = entry;
+      const tableId = Number(payload?.tableId || 1);
+      const res = chessManager.rematchTable(m.room, tableId, socket.id);
+      if (res.ok) {
+        emitToRoom(io, m.room, "chess:state", { room: m.room, tables: res.tables });
+      }
+    });
+
+    socket.on("chess:leaveTable", (payload?: { tableId?: number }) => {
+      const entry = roomRegistry.getPlayer(socket.id);
+      if (!entry) return;
+      const { meta: m } = entry;
+      const tableId = Number(payload?.tableId || 1);
+      const res = chessManager.leaveTable(m.room, tableId, socket.id);
+      if (res.changed) {
+        emitToRoom(io, m.room, "chess:state", { room: m.room, tables: res.tables });
+        applyChessRewards(res.rewards);
+        if (res.announcement) emitRoomSystemChat(m.room, `♟️ ${res.announcement}`);
+      }
+    });
+
+    socket.on("chess:challenge", (payload?: { targetId?: string; tableId?: number }) => {
+      const entry = roomRegistry.getPlayer(socket.id);
+      if (!entry || !payload?.targetId) return;
+      const { player: p, meta: m } = entry;
+      const targetEntry = roomRegistry.getPlayer(payload.targetId);
+      if (!targetEntry || targetEntry.meta.room !== m.room || payload.targetId === socket.id) {
+        socket.emit("actionFeedback", { ok: false, message: "Pemain tidak ditemukan di lobi kelas ini." });
+        return;
+      }
+      const tableId = Number(payload.tableId || 1);
+      io.to(payload.targetId).emit("chess:challengeInvite", {
+        fromId: socket.id,
+        fromName: p.name,
+        tableId,
+        timestamp: Date.now(),
+      });
+      socket.emit("actionFeedback", {
+        ok: true,
+        message: `Undangan duel catur dikirim ke ${targetEntry.player.name}!`,
+      });
+    });
+
+    // ── Interactive Soccer Field Events (Room-scoped) ──
+    socket.on("soccer:joinTeam", (team: unknown) => {
+      const entry = roomRegistry.getPlayer(socket.id);
+      if (!entry) return;
+      const { player: p, meta: m } = entry;
+      const validTeam: SoccerTeam =
+        team === "red" || team === "blue" ? team : "spectate";
+      const snap = soccerManager.joinTeam(m.room, socket.id, validTeam);
+      emitToRoom(io, m.room, "soccer:state", { room: m.room, ...snap });
+      if (validTeam !== "spectate") {
+        emitRoomSystemChat(
+          m.room,
+          `⚽ ${p.name} bergabung ke ${validTeam === "red" ? "Tim Merah" : "Tim Biru"}.`
+        );
+      }
+    });
+
+    socket.on(
+      "soccer:kick",
+      (payload?: { dirWx?: number; dirWy?: number; power?: number }) => {
+        const entry = roomRegistry.getPlayer(socket.id);
+        if (!entry) return;
+        const { player: p, meta: m } = entry;
+        const res = soccerManager.kickBall(
+          m.room,
+          {
+            id: socket.id,
+            name: p.name,
+            wx: p.wx,
+            wy: p.wy,
+            dir: p.dir,
+            moving: p.moving,
+            sprinting: p.sprinting,
+          },
+          payload?.dirWx,
+          payload?.dirWy,
+          payload?.power
+        );
+        if (!res.ok) {
+          socket.emit("actionFeedback", { ok: false, message: res.error || "Dekati bola untuk menendang." });
+          return;
+        }
+        emitToRoom(io, m.room, "soccer:state", { room: m.room, ...res.snapshot });
+      }
+    );
+
+    socket.on("soccer:reset", () => {
+      const entry = roomRegistry.getPlayer(socket.id);
+      if (!entry) return;
+      const { player: p, meta: m } = entry;
+      const snap = soccerManager.resetBallToCenter(m.room);
+      emitToRoom(io, m.room, "soccer:state", { room: m.room, ...snap });
+      emitRoomSystemChat(m.room, `⚽ ${p.name} meletakkan bola kembali ke titik tengah.`);
+    });
+
     socket.on("quizAnswer", (payload?: { questionId?: number; selectedIndex?: number }) => {
       const entry = roomRegistry.getPlayer(socket.id);
       if (!entry) return;
@@ -607,11 +1017,14 @@ function registerHandlers(io: Server, roomRegistry: NusantaraRoomRegistry): void
       const removed = roomRegistry.removePlayer(socket.id);
       if (!removed) return;
       const { player: p, meta: m } = removed;
-      emitToRoom(io, m.room, "systemChat", `${p.name} telah pulang dari sekolah.`);
+      cleanupSocketGames(socket.id, m.room);
+      emitRoomSystemChat(m.room, `${p.name} telah pulang dari sekolah.`);
       emitToRoom(io, m.room, "playerLeft", socket.id);
       void saveGameState(m.userId, p, m.classId);
     });
   });
+
+  return disposeHandlers;
 }
 
 /** Interval dunia — sekali per proses. */
@@ -660,7 +1073,8 @@ export function createNusantaraServer(
     cors: { origin: "*" },
     serveClient: false,
   });
-  registerHandlers(io, options.roomRegistry ?? new NusantaraRoomRegistry());
+  const disposeHandlers = registerHandlers(io, options.roomRegistry ?? new NusantaraRoomRegistry());
+  httpServer.once("close", disposeHandlers);
   if (options.startLoops) {
     startWorldLoops(io);
   }

@@ -8,7 +8,8 @@ import {
   DEFAULT_CHARACTER_CONFIG,
   sanitizeCharacterConfig,
 } from './CharacterCustomizer';
-import { GameChatPanel } from './GameChatPanel';
+import { GameChatPanel, type OnlinePeerItem } from './GameChatPanel';
+import { ChessDuelModal } from './ChessDuelModal';
 import { GameHud } from './GameHud';
 import { Gamepad, type VirtualDirection } from './Gamepad';
 import { canMoveTo, clampWorldCoord, getNearbyInteraction } from './interactions';
@@ -38,9 +39,13 @@ import {
   QUICK_EMOTES,
   type CharacterConfig,
   type ChatMessage,
+  type ChessChallengeInvite,
+  type ChessTableSnapshot,
   type GameState,
   type HudStats,
   type NearbyInteraction,
+  type SoccerBallSnapshot,
+  type SoccerMatchSnapshot,
 } from './types';
 import { useGameToasts } from './useGameToasts';
 import { useNusantaraSocket } from './useNusantaraSocket';
@@ -95,7 +100,9 @@ export default function GameNusantara({ onExitToLobby, onExitToDashboard }: Game
   const emotesRef = useRef<Record<string, EmoteEffect>>({});
   const worldEffectsRef = useRef<WorldEffect[]>([]);
   const moveTargetRef = useRef<MoveTarget | null>(null);
+  const soccerBallRef = useRef<SoccerBallSnapshot | null>(null);
   const phaseRef = useRef<SchoolPhase>(SCHEDULES[0]);
+  const chatOpenRef = useRef<boolean>(true);
 
   const { user: authUser } = useAuth();
   const isTouch =
@@ -110,6 +117,12 @@ export default function GameNusantara({ onExitToLobby, onExitToDashboard }: Game
   const [lobbyLabel, setLobbyLabel] = useState<string | null>(null);
   const [studyOpen, setStudyOpen] = useState(false);
   const [customizerOpen, setCustomizerOpen] = useState(false);
+  const [chessOpen, setChessOpen] = useState(false);
+  const [chessTableId, setChessTableId] = useState(1);
+  const [chessTables, setChessTables] = useState<ChessTableSnapshot[]>([]);
+  const [chessInvite, setChessInvite] = useState<ChessChallengeInvite | null>(null);
+  const [soccerState, setSoccerState] = useState<SoccerMatchSnapshot | null>(null);
+  const [onlinePeers, setOnlinePeers] = useState<OnlinePeerItem[]>([]);
   const [savedCharacter, setSavedCharacter] = useState<CharacterConfig | null>(() =>
     readCachedAppearance(authUser?.id)
   );
@@ -118,6 +131,8 @@ export default function GameNusantara({ onExitToLobby, onExitToDashboard }: Game
   );
   const [draftCharacter, setDraftCharacter] = useState<CharacterConfig>(DEFAULT_CHARACTER_CONFIG);
   const [chatOpen, setChatOpen] = useState(!isTouch);
+  chatOpenRef.current = chatOpen;
+  const [unreadChat, setUnreadChat] = useState(0);
   const [hudStats, setHudStats] = useState<HudStats>({ xp: 0, money: 10000, energy: 100 });
   const [onlineCount, setOnlineCount] = useState(1);
   const [phase, setPhase] = useState<SchoolPhase>(SCHEDULES[0]);
@@ -159,8 +174,16 @@ export default function GameNusantara({ onExitToLobby, onExitToDashboard }: Game
     };
   }, [authUser?.id]);
 
-  const appendChat = useCallback((msg: ChatMessage) => {
-    setChatLog((prev) => [...prev.slice(-45), msg]);
+  const appendChat = useCallback((msg: ChatMessage, markUnread = false) => {
+    setChatLog((prev) => [...prev.slice(-55), msg]);
+    if (markUnread && !chatOpenRef.current) {
+      setUnreadChat((u) => u + 1);
+    }
+  }, []);
+
+  const handleToggleChat = useCallback((open: boolean) => {
+    setChatOpen(open);
+    if (open) setUnreadChat(0);
   }, []);
 
   const {
@@ -171,6 +194,16 @@ export default function GameNusantara({ onExitToLobby, onExitToDashboard }: Game
     sendEmote,
     sendInteract,
     sendQuizAnswer,
+    joinChessTable,
+    startChessBot,
+    sendChessMove,
+    resignChess,
+    rematchChess,
+    leaveChessTable,
+    challengeChess,
+    joinSoccerTeam,
+    kickSoccerBall,
+    resetSoccerBall,
   } = useNusantaraSocket({
     playersRef,
     selfIdRef,
@@ -179,6 +212,7 @@ export default function GameNusantara({ onExitToLobby, onExitToDashboard }: Game
     emotesRef,
     worldEffectsRef,
     moveTargetRef,
+    soccerBallRef,
     phaseRef,
     onInitSuccess: (data) => {
       setPlayerName(data.playerName);
@@ -191,6 +225,9 @@ export default function GameNusantara({ onExitToLobby, onExitToDashboard }: Game
       setHudStats(data.hudStats);
       setPhase(data.phase);
       setPhaseTimer(data.timer);
+      setChatLog(data.chatHistory.slice(-55));
+      setChessTables(data.chessTables);
+      if (data.soccerState) setSoccerState(data.soccerState);
       setConnecting(false);
       setConnError(null);
       setGameState('PLAYING');
@@ -210,6 +247,11 @@ export default function GameNusantara({ onExitToLobby, onExitToDashboard }: Game
       setHudStats((prev) => ({ ...prev, xp: stats.xp, money: stats.money }));
     },
     onAppendChat: appendChat,
+    onChessTablesUpdate: setChessTables,
+    onChessChallenge: (invite) => {
+      setChessInvite(invite);
+    },
+    onSoccerStateUpdate: setSoccerState,
     onTriggerToast: triggerToast,
     onQuizClose: () => setActiveQuiz(null),
     onConnectionState: (isConn, err) => {
@@ -245,6 +287,25 @@ export default function GameNusantara({ onExitToLobby, onExitToDashboard }: Game
     quarterTurnsRef.current = (quarterTurnsRef.current + 1) % 4;
   }, []);
 
+  const handleKickSoccer = useCallback(() => {
+    const id = selfIdRef.current;
+    const p = id ? playersRef.current[id] : null;
+    if (!p) return;
+    const ball = soccerBallRef.current;
+    let dx = 0;
+    let dy = 0;
+    if (ball) {
+      dx = ball.wx - p.wx;
+      dy = ball.wy - p.wy;
+    }
+    if (Math.hypot(dx, dy) < 0.15) {
+      dx = p.dir === 'e' ? 1 : p.dir === 'w' ? -1 : 0;
+      dy = p.dir === 's' ? 1 : p.dir === 'n' ? -1 : 0;
+    }
+    kickSoccerBall(dx, dy, p.sprinting ? 13 : 10.8);
+    soundFX.playInteract(true);
+  }, [kickSoccerBall]);
+
   const performInteraction = useCallback(() => {
     const id = selfIdRef.current;
     if (!id) return;
@@ -254,7 +315,13 @@ export default function GameNusantara({ onExitToLobby, onExitToDashboard }: Game
     const act = getNearbyInteraction(schoolMap, p);
     if (!act) return;
 
-    if (act.type === 'sit' && act.tx !== undefined && act.ty !== undefined) {
+    if (act.type === 'chess') {
+      setChessTableId(act.tableId ?? 1);
+      setChessOpen(true);
+      soundFX.playInteract(true);
+    } else if (act.type === 'soccer_kick') {
+      handleKickSoccer();
+    } else if (act.type === 'sit' && act.tx !== undefined && act.ty !== undefined) {
       p.sitting = !p.sitting;
       if (p.sitting) {
         p.wx = act.tx;
@@ -305,7 +372,7 @@ export default function GameNusantara({ onExitToLobby, onExitToDashboard }: Game
     } else if (act.type === 'basketball') {
       sendInteract('basketball');
     }
-  }, [emitMove, hudStats.money, schoolMap, sendEmote, sendInteract, triggerToast]);
+  }, [emitMove, handleKickSoccer, hudStats.money, schoolMap, sendEmote, sendInteract, triggerToast]);
 
   // Keyboard bindings
   useEffect(() => {
@@ -315,11 +382,12 @@ export default function GameNusantara({ onExitToLobby, onExitToDashboard }: Game
         return;
       }
 
-      if (activeQuiz || studyOpen || customizerOpen) {
+      if (activeQuiz || studyOpen || customizerOpen || chessOpen) {
         if (e.key === 'Escape') {
           setActiveQuiz(null);
           setStudyOpen(false);
           setCustomizerOpen(false);
+          setChessOpen(false);
         }
         return;
       }
@@ -328,7 +396,8 @@ export default function GameNusantara({ onExitToLobby, onExitToDashboard }: Game
 
       if (e.key === 'Enter') {
         e.preventDefault();
-        chatInputRef.current?.focus();
+        handleToggleChat(true);
+        setTimeout(() => chatInputRef.current?.focus(), 20);
         return;
       }
 
@@ -365,7 +434,17 @@ export default function GameNusantara({ onExitToLobby, onExitToDashboard }: Game
       window.removeEventListener('keydown', onKeyDown);
       window.removeEventListener('keyup', onKeyUp);
     };
-  }, [activeQuiz, studyOpen, customizerOpen, gameState, performInteraction, rotateCamera, sendEmote]);
+  }, [
+    activeQuiz,
+    chessOpen,
+    customizerOpen,
+    gameState,
+    handleToggleChat,
+    performInteraction,
+    rotateCamera,
+    sendEmote,
+    studyOpen,
+  ]);
 
   // Per-frame Simulation Step called by NusantaraViewport3D's loop
   const handleSimulateStep = useCallback(
@@ -452,11 +531,20 @@ export default function GameNusantara({ onExitToLobby, onExitToDashboard }: Game
           lastEmitRef.current = now;
         }
 
-        if (now - lastHudSyncRef.current > 120) {
+        if (now - lastHudSyncRef.current > 180) {
           lastHudSyncRef.current = now;
           setHudStats((prev) => ({ ...prev, energy: Math.round(energyRef.current) }));
           setZoneName(getZoneName(me.wx, me.wy));
           setNearbyAction(getNearbyInteraction(schoolMap, me));
+          const peers: OnlinePeerItem[] = Object.values(playersRef.current)
+            .filter((pl) => pl.id !== selfId)
+            .map((pl) => ({
+              id: pl.id,
+              name: pl.name,
+              role: pl.role,
+              zone: getZoneName(pl.wx, pl.wy),
+            }));
+          setOnlinePeers(peers);
         }
       }
 
@@ -526,7 +614,7 @@ export default function GameNusantara({ onExitToLobby, onExitToDashboard }: Game
 
   const handleGroundClick = useCallback(
     (wx: number, wy: number) => {
-      if (gameState !== 'PLAYING' || activeQuiz || studyOpen || customizerOpen) return;
+      if (gameState !== 'PLAYING' || activeQuiz || studyOpen || customizerOpen || chessOpen) return;
       const clampedX = clampWorldCoord(wx);
       const clampedY = clampWorldCoord(wy);
       if (canMoveTo(schoolMap, clampedX, clampedY)) {
@@ -537,7 +625,7 @@ export default function GameNusantara({ onExitToLobby, onExitToDashboard }: Game
         };
       }
     },
-    [activeQuiz, customizerOpen, gameState, schoolMap, studyOpen]
+    [activeQuiz, chessOpen, customizerOpen, gameState, schoolMap, studyOpen]
   );
 
   const adjustZoom = useCallback((delta: number) => {
@@ -562,6 +650,7 @@ export default function GameNusantara({ onExitToLobby, onExitToDashboard }: Game
         emotesRef={emotesRef}
         worldEffectsRef={worldEffectsRef}
         moveTargetRef={moveTargetRef}
+        soccerBallRef={soccerBallRef}
         phaseRef={phaseRef}
         zoomRef={zoomRef}
         quarterTurnsRef={quarterTurnsRef}
@@ -613,6 +702,7 @@ export default function GameNusantara({ onExitToLobby, onExitToDashboard }: Game
       {gameState === 'PLAYING' && (
         <div className="pointer-events-none fixed inset-0 z-20">
           <GameHud
+            selfId={selfIdRef.current}
             playerName={playerName}
             playerRole={playerRole}
             onlineCount={onlineCount}
@@ -628,6 +718,22 @@ export default function GameNusantara({ onExitToLobby, onExitToDashboard }: Game
             showControls={showControls}
             nearbyAction={nearbyAction}
             minimapRef={minimapRef}
+            soccerState={soccerState}
+            challengeInvite={chessInvite}
+            onAcceptChallenge={(invite) => {
+              setChessTableId(invite.tableId);
+              setChessOpen(true);
+              joinChessTable(invite.tableId);
+              setChessInvite(null);
+            }}
+            onDismissChallenge={() => setChessInvite(null)}
+            onJoinSoccerTeam={joinSoccerTeam}
+            onKickSoccer={handleKickSoccer}
+            onResetSoccer={resetSoccerBall}
+            onOpenChess={() => {
+              setChessTableId(1);
+              setChessOpen(true);
+            }}
             onAdjustZoom={adjustZoom}
             onRotateCamera={rotateCamera}
             onToggleMute={toggleMute}
@@ -640,7 +746,7 @@ export default function GameNusantara({ onExitToLobby, onExitToDashboard }: Game
             onExitToDashboard={onExitToDashboard}
           />
 
-          {isTouch && !chatOpen && !studyOpen && !activeQuiz && !customizerOpen && (
+          {isTouch && !chatOpen && !studyOpen && !activeQuiz && !customizerOpen && !chessOpen && (
             <Gamepad
               onDirection={applyVirtualDirection}
               onInteract={performInteraction}
@@ -652,11 +758,19 @@ export default function GameNusantara({ onExitToLobby, onExitToDashboard }: Game
           <GameChatPanel
             chatLog={chatLog}
             chatOpen={chatOpen}
+            unreadCount={unreadChat}
             isTouch={isTouch}
+            onlinePeers={onlinePeers}
             chatInputRef={chatInputRef}
-            onToggleOpen={setChatOpen}
+            onToggleOpen={handleToggleChat}
             onSendChat={sendChat}
             onSendEmote={sendEmote}
+            onChallengeChess={(targetId) => {
+              setChessTableId(1);
+              setChessOpen(true);
+              joinChessTable(1);
+              challengeChess(targetId, 1);
+            }}
           />
         </div>
       )}
@@ -717,6 +831,22 @@ export default function GameNusantara({ onExitToLobby, onExitToDashboard }: Game
           onClose={() => setActiveQuiz(null)}
         />
       )}
+
+      <ChessDuelModal
+        open={chessOpen}
+        initialTableId={chessTableId}
+        selfId={selfIdRef.current}
+        tables={chessTables}
+        onlinePeers={onlinePeers}
+        onClose={() => setChessOpen(false)}
+        onJoinTable={joinChessTable}
+        onStartBot={startChessBot}
+        onMove={sendChessMove}
+        onResign={resignChess}
+        onRematch={rematchChess}
+        onLeaveTable={leaveChessTable}
+        onChallengePeer={challengeChess}
+      />
 
       <LearningHub open={studyOpen} onClose={() => setStudyOpen(false)} />
     </div>

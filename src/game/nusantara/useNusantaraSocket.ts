@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, type MutableRefObject } from 'react';
 import { io, type Socket } from 'socket.io-client';
 import { getAuthToken } from '../../lib/api';
+import type { ChessPieceType, ChessSquare } from './chessEngine';
 import type {
   ChatBubble,
   EmoteEffect,
@@ -20,7 +21,18 @@ import type {
   SchoolPhase,
   ShoeStyle,
 } from './schoolMap';
-import type { CharacterConfig, ChatMessage, GameToast, HudStats, LobbyInfo } from './types';
+import type {
+  CharacterConfig,
+  ChatMessage,
+  ChessChallengeInvite,
+  ChessTableSnapshot,
+  GameToast,
+  HudStats,
+  LobbyInfo,
+  SoccerBallSnapshot,
+  SoccerMatchSnapshot,
+  SoccerTeam,
+} from './types';
 
 interface UseNusantaraSocketOptions {
   playersRef: MutableRefObject<Record<string, RenderPlayer>>;
@@ -30,6 +42,7 @@ interface UseNusantaraSocketOptions {
   emotesRef: MutableRefObject<Record<string, EmoteEffect>>;
   worldEffectsRef: MutableRefObject<WorldEffect[]>;
   moveTargetRef: MutableRefObject<MoveTarget | null>;
+  soccerBallRef: MutableRefObject<SoccerBallSnapshot | null>;
   phaseRef: MutableRefObject<SchoolPhase>;
   onInitSuccess: (payload: {
     playerName: string;
@@ -40,12 +53,18 @@ interface UseNusantaraSocketOptions {
     hudStats: HudStats;
     phase: SchoolPhase;
     timer: number;
+    chatHistory: ChatMessage[];
+    chessTables: ChessTableSnapshot[];
+    soccerState: SoccerMatchSnapshot | null;
   }) => void;
   onSelfAppearanceChange?: (cosmetics: CharacterConfig) => void;
   onOnlineCountChange: (count: number) => void;
   onPhaseChange: (phase: SchoolPhase, timer: number) => void;
   onStatsUpdate: (stats: { xp: number; money: number }) => void;
-  onAppendChat: (msg: ChatMessage) => void;
+  onAppendChat: (msg: ChatMessage, markUnread?: boolean) => void;
+  onChessTablesUpdate: (tables: ChessTableSnapshot[]) => void;
+  onChessChallenge: (invite: ChessChallengeInvite) => void;
+  onSoccerStateUpdate: (state: SoccerMatchSnapshot) => void;
   onTriggerToast: (text: string, tone?: GameToast['tone']) => void;
   onQuizClose: () => void;
   onConnectionState: (connecting: boolean, error: string | null) => void;
@@ -132,6 +151,9 @@ export function useNusantaraSocket(opts: UseNusantaraSocketOptions) {
         timer: number;
         lobby?: LobbyInfo;
         profile?: { name?: string; xp?: number; money?: number; restored?: boolean };
+        chatHistory?: ChatMessage[];
+        chessTables?: ChessTableSnapshot[];
+        soccerState?: SoccerMatchSnapshot;
       }) => {
         pendingJoinRef.current = null;
         const cur = optsRef.current;
@@ -152,6 +174,11 @@ export function useNusantaraSocket(opts: UseNusantaraSocketOptions) {
         cur.energyRef.current = 100;
         cur.phaseRef.current = data.phase;
 
+        if (data.soccerState) {
+          cur.soccerBallRef.current = data.soccerState.ball;
+          cur.onSoccerStateUpdate(data.soccerState);
+        }
+
         const me = data.players[data.selfId];
         const cosmetics: CharacterConfig = {
           role: me?.role ?? 'sma',
@@ -166,6 +193,17 @@ export function useNusantaraSocket(opts: UseNusantaraSocketOptions) {
           accentColor: me?.accentColor ?? '#0ea5e9',
         };
 
+        const welcomeMsg: ChatMessage = {
+          id: `sys-welcome-${Date.now()}`,
+          text: `Selamat datang di lobi ${data.lobby?.label ?? 'sekolah'}${
+            data.profile?.restored ? ' — progresmu dipulihkan' : ''
+          }. Tekan [E] di Meja Catur untuk duel, atau kunjungi Lapangan Sepak Bola!`,
+          system: true,
+          timestamp: Date.now(),
+        };
+
+        const historyList = Array.isArray(data.chatHistory) ? data.chatHistory : [];
+
         cur.onInitSuccess({
           playerName: me?.name ?? data.profile?.name ?? 'Siswa',
           playerRole: cosmetics.role,
@@ -179,14 +217,9 @@ export function useNusantaraSocket(opts: UseNusantaraSocketOptions) {
           },
           phase: data.phase,
           timer: data.timer,
-        });
-
-        cur.onAppendChat({
-          id: `sys-welcome-${Date.now()}`,
-          text: `Selamat datang di lobi ${data.lobby?.label ?? 'sekolah'}${
-            data.profile?.restored ? ' — progresmu dipulihkan' : ''
-          }. Tekan Enter untuk chat, [E] di perpustakaan untuk Modul & Tugas.`,
-          system: true,
+          chatHistory: [...historyList, welcomeMsg],
+          chessTables: Array.isArray(data.chessTables) ? data.chessTables : [],
+          soccerState: data.soccerState ?? null,
         });
       }
     );
@@ -276,20 +309,30 @@ export function useNusantaraSocket(opts: UseNusantaraSocketOptions) {
       'chatBroadcast',
       (data: {
         id: string;
+        msgId?: string;
         room?: string;
         name: string;
         role: PlayerRole;
         text: string;
+        channel?: 'campus' | 'team';
+        zone?: string;
         timestamp?: number;
       }) => {
         if (!isSameRoomEvent(data.room)) return;
         const cur = optsRef.current;
-        cur.onAppendChat({
-          id: `${data.id}-${data.timestamp || Date.now()}-${Math.random()}`,
-          sender: data.name,
-          role: data.role,
-          text: data.text,
-        });
+        cur.onAppendChat(
+          {
+            id: data.msgId || `${data.id}-${data.timestamp || Date.now()}-${Math.random()}`,
+            senderId: data.id,
+            sender: data.name,
+            role: data.role,
+            text: data.text,
+            channel: data.channel || 'campus',
+            zone: data.zone,
+            timestamp: data.timestamp || Date.now(),
+          },
+          data.id !== cur.selfIdRef.current
+        );
         cur.chatBubblesRef.current[data.id] = {
           text: data.text,
           expires: performance.now() + 4500,
@@ -298,11 +341,15 @@ export function useNusantaraSocket(opts: UseNusantaraSocketOptions) {
     );
 
     socket.on('systemChat', (text: string) => {
-      optsRef.current.onAppendChat({
-        id: `sys-${Date.now()}-${Math.random()}`,
-        text,
-        system: true,
-      });
+      optsRef.current.onAppendChat(
+        {
+          id: `sys-${Date.now()}-${Math.random()}`,
+          text,
+          system: true,
+          timestamp: Date.now(),
+        },
+        false
+      );
     });
 
     socket.on('playerEmote', ({ id, room, emoji }: { id: string; room?: string; emoji: string }) => {
@@ -342,6 +389,40 @@ export function useNusantaraSocket(opts: UseNusantaraSocketOptions) {
       cur.onTriggerToast(res.message, res.correct ? 'ok' : 'warn');
       soundFX.playInteract(res.correct);
     });
+
+    socket.on(
+      'chess:state',
+      (data: { room?: string; tables: ChessTableSnapshot[] }) => {
+        if (!isSameRoomEvent(data.room)) return;
+        optsRef.current.onChessTablesUpdate(data.tables);
+      }
+    );
+
+    socket.on('chess:challengeInvite', (invite: ChessChallengeInvite) => {
+      soundFX.playInteract(true);
+      optsRef.current.onChessChallenge(invite);
+    });
+
+    socket.on(
+      'soccer:state',
+      (data: SoccerMatchSnapshot & { room?: string }) => {
+        if (!isSameRoomEvent(data.room)) return;
+        optsRef.current.soccerBallRef.current = data.ball;
+        optsRef.current.onSoccerStateUpdate(data);
+      }
+    );
+
+    socket.on(
+      'soccer:goal',
+      (data: { room?: string; banner?: string; scoringTeam?: 'red' | 'blue' }) => {
+        if (!isSameRoomEvent(data.room)) return;
+        soundFX.playSchoolBell();
+        optsRef.current.onTriggerToast(
+          data.banner || 'GOOOL!',
+          'ok'
+        );
+      }
+    );
 
     socket.on(
       'worldEffect',
@@ -413,10 +494,10 @@ export function useNusantaraSocket(opts: UseNusantaraSocketOptions) {
     []
   );
 
-  const sendChat = useCallback((text: string) => {
+  const sendChat = useCallback((text: string, channel: 'campus' | 'team' = 'campus') => {
     const trimmed = text.trim();
     if (trimmed && socketRef.current) {
-      socketRef.current.emit('chatMessage', trimmed);
+      socketRef.current.emit('chatMessage', { text: trimmed, channel });
     }
   }, []);
 
@@ -433,6 +514,51 @@ export function useNusantaraSocket(opts: UseNusantaraSocketOptions) {
     socketRef.current?.emit('quizAnswer', { questionId, selectedIndex });
   }, []);
 
+  // Chess Socket Emitters
+  const joinChessTable = useCallback((tableId: number, preferredColor?: 'w' | 'b') => {
+    socketRef.current?.emit('chess:joinTable', { tableId, preferredColor });
+  }, []);
+
+  const startChessBot = useCallback((tableId: number, difficulty: 'easy' | 'medium' = 'medium') => {
+    socketRef.current?.emit('chess:startBot', { tableId, difficulty });
+  }, []);
+
+  const sendChessMove = useCallback(
+    (tableId: number, from: ChessSquare, to: ChessSquare, promotion?: ChessPieceType) => {
+      socketRef.current?.emit('chess:move', { tableId, from, to, promotion });
+    },
+    []
+  );
+
+  const resignChess = useCallback((tableId: number) => {
+    socketRef.current?.emit('chess:resign', { tableId });
+  }, []);
+
+  const rematchChess = useCallback((tableId: number) => {
+    socketRef.current?.emit('chess:rematch', { tableId });
+  }, []);
+
+  const leaveChessTable = useCallback((tableId: number) => {
+    socketRef.current?.emit('chess:leaveTable', { tableId });
+  }, []);
+
+  const challengeChess = useCallback((targetId: string, tableId: number) => {
+    socketRef.current?.emit('chess:challenge', { targetId, tableId });
+  }, []);
+
+  // Soccer Socket Emitters
+  const joinSoccerTeam = useCallback((team: SoccerTeam) => {
+    socketRef.current?.emit('soccer:joinTeam', team);
+  }, []);
+
+  const kickSoccerBall = useCallback((dirWx?: number, dirWy?: number, power = 11.2) => {
+    socketRef.current?.emit('soccer:kick', { dirWx, dirWy, power });
+  }, []);
+
+  const resetSoccerBall = useCallback(() => {
+    socketRef.current?.emit('soccer:reset');
+  }, []);
+
   return {
     joinGame,
     updateAppearance,
@@ -441,6 +567,15 @@ export function useNusantaraSocket(opts: UseNusantaraSocketOptions) {
     sendEmote,
     sendInteract,
     sendQuizAnswer,
+    joinChessTable,
+    startChessBot,
+    sendChessMove,
+    resignChess,
+    rematchChess,
+    leaveChessTable,
+    challengeChess,
+    joinSoccerTeam,
+    kickSoccerBall,
+    resetSoccerBall,
   };
 }
-

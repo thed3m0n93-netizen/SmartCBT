@@ -94,6 +94,9 @@ const FLOOR_COLORS: Record<FloorType, [string, string]> = {
   kantin_floor: ['#e0f2fe', '#bae6fd'],
   court: ['#ea580c', '#dc4e09'],
   court_key: ['#0ea5e9', '#0284c7'],
+  chess_plaza: ['#e2d4c0', '#d4c3aa'],
+  soccer_turf: ['#22c55e', '#16a34a'],
+  track: ['#e11d48', '#be123c'],
 };
 
 function drawIsoTile(
@@ -272,9 +275,10 @@ export function renderMinimap(
   miniCtx: CanvasRenderingContext2D,
   map: SchoolMapData,
   players: Record<string, RenderPlayer>,
-  selfId: string | null
+  selfId: string | null,
+  soccerBall?: { wx: number; wy: number } | null
 ) {
-  const s = 4; // 32 * 4 = 128px
+  const s = 128 / MAP_SIZE;
   miniCtx.clearRect(0, 0, 128, 128);
 
   for (let y = 0; y < MAP_SIZE; y++) {
@@ -282,12 +286,21 @@ export function renderMinimap(
       const obj = map.objects[y][x];
       if (obj === 'wall' || obj === 'window_wall' || obj === 'brick_wall') {
         miniCtx.fillStyle = '#475569';
+      } else if (obj === 'chess_table') {
+        miniCtx.fillStyle = '#f59e0b';
       } else {
         const pal = FLOOR_COLORS[map.floor[y][x]] || FLOOR_COLORS.grass;
         miniCtx.fillStyle = pal[0];
       }
-      miniCtx.fillRect(x * s, y * s, s, s);
+      miniCtx.fillRect(x * s, y * s, Math.ceil(s), Math.ceil(s));
     }
+  }
+
+  if (soccerBall) {
+    miniCtx.fillStyle = '#fef08a';
+    miniCtx.beginPath();
+    miniCtx.arc(soccerBall.wx * s, soccerBall.wy * s, 2.2, 0, Math.PI * 2);
+    miniCtx.fill();
   }
 
   Object.values(players).forEach((p) => {

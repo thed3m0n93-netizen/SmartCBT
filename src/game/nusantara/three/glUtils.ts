@@ -202,3 +202,52 @@ export function createFlagTexture(): THREE.CanvasTexture {
     ctx.fillRect(0, h / 2, w, h / 2);
   });
 }
+
+export function createChessBoardTexture(): THREE.CanvasTexture {
+  return createCanvasTexture(256, 256, (ctx, w, h) => {
+    const cell = w / 8;
+    for (let r = 0; r < 8; r++) {
+      for (let c = 0; c < 8; c++) {
+        ctx.fillStyle = (r + c) % 2 === 0 ? '#f4e4c1' : '#6b3e1b';
+        ctx.fillRect(c * cell, r * cell, cell, cell);
+      }
+    }
+    ctx.strokeStyle = '#3f220d';
+    ctx.lineWidth = 6;
+    ctx.strokeRect(3, 3, w - 6, h - 6);
+  });
+}
+
+export function createSoccerBallTexture(): THREE.CanvasTexture {
+  return createCanvasTexture(256, 128, (ctx, w, h) => {
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(0, 0, w, h);
+    ctx.fillStyle = '#0f172a';
+    const spots: [number, number, number][] = [
+      [32, 32, 16],
+      [96, 32, 16],
+      [160, 32, 16],
+      [224, 32, 16],
+      [64, 92, 16],
+      [128, 92, 16],
+      [192, 92, 16],
+      [0, 92, 14],
+      [256, 92, 14],
+    ];
+    spots.forEach(([cx, cy, rad]) => {
+      ctx.beginPath();
+      for (let i = 0; i < 5; i++) {
+        const ang = (i * Math.PI * 2) / 5 - Math.PI / 2;
+        const px = cx + Math.cos(ang) * rad;
+        const py = cy + Math.sin(ang) * rad;
+        if (i === 0) ctx.moveTo(px, py);
+        else ctx.lineTo(px, py);
+      }
+      ctx.closePath();
+      ctx.fill();
+    });
+    ctx.strokeStyle = 'rgba(15, 23, 42, 0.3)';
+    ctx.lineWidth = 2;
+    ctx.strokeRect(0, 0, w, h);
+  });
+}

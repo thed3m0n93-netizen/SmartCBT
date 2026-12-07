@@ -1,4 +1,9 @@
-import { MAP_SIZE, type SchoolMapData } from './schoolMap';
+import {
+  MAP_SIZE,
+  getChessTableAt,
+  isInsideSoccerPitch,
+  type SchoolMapData,
+} from './schoolMap';
 import type { RenderPlayer } from './isoRenderer';
 import type { NearbyInteraction } from './types';
 
@@ -29,6 +34,33 @@ export function getNearbyInteraction(
 ): NearbyInteraction | null {
   const tx = Math.floor(p.wx);
   const ty = Math.floor(p.wy);
+
+  // Prioritaskan Meja Catur terdekat agar kursi di samping meja tidak menutupi aksi [E] Duel Catur
+  for (let dy = -1; dy <= 1; dy++) {
+    for (let dx = -1; dx <= 1; dx++) {
+      const nx = tx + dx;
+      const ny = ty + dy;
+      if (nx < 0 || ny < 0 || nx >= MAP_SIZE || ny >= MAP_SIZE) continue;
+      if (map.objects[ny][nx] === 'chess_table') {
+        const tableId = getChessTableAt(nx, ny) ?? 1;
+        return {
+          type: 'chess',
+          label: `Tekan [E] Duel Catur (Meja ${tableId})`,
+          tableId,
+          tx: nx + 0.5,
+          ty: ny + 0.5,
+        };
+      }
+    }
+  }
+
+  // Di dalam area Lapangan Sepak Bola: aksi utama [E] adalah Tendang Bola
+  if (isInsideSoccerPitch(p.wx, p.wy)) {
+    return {
+      type: 'soccer_kick',
+      label: 'Tekan [E] Tendang Bola!',
+    };
+  }
 
   for (let dy = -1; dy <= 1; dy++) {
     for (let dx = -1; dx <= 1; dx++) {
