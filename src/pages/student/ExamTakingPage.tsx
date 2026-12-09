@@ -20,6 +20,7 @@ import {
   ShieldAlert,
   Shuffle,
   Smartphone,
+  Volume2,
   WifiOff,
   X,
 } from "lucide-react"
@@ -43,6 +44,7 @@ import {
   type AntiCheatPolicy,
   type ViolationKind,
 } from "../../lib/anticheat"
+import { antiCheatAlarm } from "../../lib/anticheat-alarm"
 import {
   fetchExamForStudent,
   saveAnswer,
@@ -625,11 +627,46 @@ export default function ExamTakingPage() {
   const [violationCount, setViolationCount] = useState(0)
   const [lastViolation, setLastViolation] = useState<ViolationKind | null>(null)
   const [lockedOut, setLockedOut] = useState(false)
+  const [alarmActive, setAlarmActive] = useState(false)
   // Kiosk gate: the exam body is not rendered until the student is in
   // fullscreen (only when the browser supports it and the policy requires it).
   const [gateAccepted, setGateAccepted] = useState(false)
   const [gateBusy, setGateBusy] = useState(false)
   const [gateError, setGateError] = useState<string | null>(null)
+
+  // Subscribe to anti-cheat alarm state and pre-unlock audio on first user gesture
+  // so silent/backgrounded violation alarms always have autoplay permission ready.
+  useEffect(() => {
+    const unsub = antiCheatAlarm.subscribe(setAlarmActive)
+    return () => {
+      unsub()
+      antiCheatAlarm.dispose()
+    }
+  }, [])
+
+  useEffect(() => {
+    if (view !== "taking") {
+      antiCheatAlarm.stop()
+      return
+    }
+    const handleGestureUnlock = () => {
+      antiCheatAlarm.unlock()
+    }
+    window.addEventListener("pointerdown", handleGestureUnlock, { passive: true })
+    window.addEventListener("keydown", handleGestureUnlock, { passive: true })
+    return () => {
+      window.removeEventListener("pointerdown", handleGestureUnlock)
+      window.removeEventListener("keydown", handleGestureUnlock)
+    }
+  }, [view])
+
+  const prevSebBlockedRef = useRef(false)
+  useEffect(() => {
+    if (view === "taking" && sebBlocked && !prevSebBlockedRef.current) {
+      antiCheatAlarm.trigger("critical")
+    }
+    prevSebBlockedRef.current = sebBlocked
+  }, [view, sebBlocked])
 
   /**
    * Central violation sink.
@@ -641,11 +678,15 @@ export default function ExamTakingPage() {
    */
   const recordSecurityViolation = useCallback(
     (kind: ViolationKind) => {
+      if (antiCheatPolicy.requireFullscreen && !gateAccepted) return
       const tracker = violationsRef.current
       if (!tracker) return
       const event = tracker.record(kind)
       // Deduped (same physical action) — nothing to show, nothing to report.
       if (!event) return
+
+      // Sound the device anti-cheat alarm immediately (Media-channel + WebAudio + Vibration).
+      antiCheatAlarm.trigger(event.severity === "critical" ? "critical" : "warn")
 
       setViolationCount(event.count)
       setLastViolation(event.kind)
@@ -679,7 +720,7 @@ export default function ExamTakingPage() {
         setShowKioskWarning(false)
       }, 6000)
     },
-    [sessionId],
+    [sessionId, antiCheatPolicy.requireFullscreen, gateAccepted],
   )
 
   const handleSecurityViolationAction = useCallback(
@@ -687,6 +728,7 @@ export default function ExamTakingPage() {
       setShowKioskWarning(false)
       if (kioskWarningTimer.current) clearTimeout(kioskWarningTimer.current)
       if (action === "submit") {
+        antiCheatAlarm.stop()
         handleSubmitRef.current("anticheat")
       }
     },
@@ -695,6 +737,8 @@ export default function ExamTakingPage() {
 
   /** Kiosk gate: enter fullscreen (and therefore unlock the exam body). */
   const acceptKioskGate = useCallback(async () => {
+    // Must unlock synchronously before `await enterFullscreen()` while click user-activation is valid.
+    antiCheatAlarm.unlock()
     setGateBusy(true)
     setGateError(null)
     const ok = await enterFullscreen()
@@ -760,20 +804,26 @@ export default function ExamTakingPage() {
         // browser); event yang tertahan diantre lalu dikirim saat tab kembali.
         focusLossPaused.current = true
         recordLoss()
+        recordSecurityViolation("visibility")
       } else {
         focusLossPaused.current = false
         flushPending()
+        antiCheatAlarm.retryPending()
       }
     }
 
     // Safari/iOS memakai `pagehide` sebagai pengganti `beforeunload`; tab
     // switch di sana kadang tidak memicu `visibilitychange`.
-    const handlePageHide = () => recordLoss()
+    const handlePageHide = () => {
+      recordLoss()
+      recordSecurityViolation("visibility")
+    }
 
     // Kembalikan fokus ke tab ini juga dihitung sebagai akhir periode hidden.
     const handleWindowFocus = () => {
       focusLossPaused.current = false
       flushPending()
+      antiCheatAlarm.retryPending()
     }
 
     // Plain function — NOT a hook call. This used to be a `useCallback(...)`
@@ -1519,6 +1569,12 @@ export default function ExamTakingPage() {
                 { n: antiCheatPolicy.maxViolations },
               )}
             </li>
+            <li>
+              •{" "}
+              {t(
+                "Alarm peringatan perangkat aktif otomatis saat pelanggaran terdeteksi (termasuk pada mode senyap/silent)",
+              )}
+            </li>
           </ul>
           {gateError && (
             <p className="text-xs mb-3" style={{ color: "#FCD34D" }}>
@@ -1610,11 +1666,26 @@ export default function ExamTakingPage() {
               {kioskWarningTitle}
             </h3>
             <p
-              className="text-sm mb-4"
+              className="text-sm mb-3"
               style={{ color: "rgba(255,255,255,0.9)" }}
             >
               {kioskWarningCaption}
             </p>
+            <div
+              className="inline-flex items-center gap-1.5 px-3 py-1 rounded-lg text-[11px] font-bold uppercase tracking-wide mb-3"
+              style={{
+                background: alarmActive ? "rgba(254, 202, 202, 0.25)" : "rgba(255,255,255,0.14)",
+                color: "#FEF08A",
+                border: "1px solid rgba(254, 240, 138, 0.45)",
+              }}
+            >
+              <Volume2 className={`w-3.5 h-3.5 ${alarmActive ? "animate-bounce" : ""}`} />
+              <span>
+                {alarmActive
+                  ? t("Alarm Kecurangan Berbunyi!")
+                  : t("Alarm Kecurangan Terpicu")}
+              </span>
+            </div>
             <p
               className="text-xs mb-5"
               style={{ color: "rgba(255,255,255,0.78)" }}

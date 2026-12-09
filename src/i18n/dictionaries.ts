@@ -2001,6 +2001,12 @@ const id: Dictionary = {
   "Tanggal": "Date",
   "Menunggu Rilis": "Withheld",
   "Tenggat": "Due Date",
+
+  // ── Anti-Cheat Device Alarm ──────────────────────────────────────────────
+  "Alarm peringatan perangkat aktif otomatis saat pelanggaran terdeteksi (termasuk pada mode senyap/silent)":
+    "Device anti-cheat alarm activates automatically on violations (including silent/muted profiles)",
+  "Alarm Kecurangan Berbunyi!": "Anti-Cheat Alarm Sounding!",
+  "Alarm Kecurangan Terpicu": "Anti-Cheat Alarm Triggered",
 }
 
 export const dictionaries: Record<Lang, Dictionary> = { id, en }
