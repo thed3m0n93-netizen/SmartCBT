@@ -1,5 +1,6 @@
 /** SmartCBT — Exams API handlers (server-side only) */
 import { randomUUID } from "node:crypto";
+import { getDbType, isMySqlLike } from "../db.js";
 import { query, queryOne, addRoute, json, jsonPaged, likeParam, parsePagedRequest, type AuthenticatedRequest } from "./utils.js";
 import { NOT_OWNER, isAdminCaller, requireStaff } from "./ownership.js";
 import { ensureResultsPublishedColumn, ensureRetakeSchema } from "./schema.js";
@@ -15,13 +16,47 @@ function generateTokenValue(): string {
   ).join("");
 }
 
-/** Convert any date-ish input to a `YYYY-MM-DD HH:MM:SS` (UTC) string that
- * both PostgreSQL and MySQL/MariaDB parse identically. Returns null when
- * the input cannot be parsed as a date. */
-function toSqlTimestamp(value: any): string | null {
+function parseValidDate(value: any): Date | null {
+  if (value === null || value === undefined || value === "") return null;
   const d = value instanceof Date ? value : new Date(value);
-  if (isNaN(d.getTime())) return null;
-  return d.toISOString().slice(0, 19).replace("T", " ");
+  return isNaN(d.getTime()) ? null : d;
+}
+
+/** Convert any date-ish input to a timestamp string compatible with both
+ * PostgreSQL TIMESTAMPTZ (ISO UTC) and MySQL/MariaDB TIMESTAMP (`YYYY-MM-DD HH:MM:SS`). */
+function toSqlTimestamp(value: any): string | null {
+  const d = parseValidDate(value);
+  if (!d) return null;
+  if (isMySqlLike(getDbType())) {
+    return d.toISOString().slice(0, 19).replace("T", " ");
+  }
+  return d.toISOString();
+}
+
+function normalizeClassIds(raw: unknown): number[] {
+  if (!Array.isArray(raw)) return [];
+  const seen = new Set<number>();
+  for (const item of raw) {
+    const n = Number(item);
+    if (Number.isInteger(n) && n > 0 && !seen.has(n)) {
+      seen.add(n);
+    }
+  }
+  return Array.from(seen);
+}
+
+function isInvalidUuidError(err: any): boolean {
+  return err?.code === "22P02" || /invalid input syntax for type uuid/i.test(String(err?.message || ""));
+}
+
+function isMissingColumnError(err: any): boolean {
+  const code = String(err?.code || "");
+  const msg = String(err?.message || "");
+  return (
+    code === "42703" ||
+    code === "ER_BAD_FIELD_ERROR" ||
+    /column .* does not exist|unknown column/i.test(msg)
+  );
 }
 
 // GET /api/exams
@@ -159,17 +194,23 @@ addRoute("GET", /^\/api\/exams\/(?!active$)[^/]+$/, async (req, res) => {
   await ensureResultsPublishedColumn();
   await ensureRetakeSchema();
   const examId = req.url.split("?")[0].match(/^\/api\/exams\/([^/]+)$/)![1];
-  const exam = await queryOne(
-    `SELECT e.*, COALESCE(e.passing_score, 75) as passing_score, u.full_name as teacher_name,
-            s.subject_name, qb.title as bank_title,
-            (SELECT COUNT(*) FROM questions WHERE bank_id = e.bank_id) as question_count
-     FROM exams e
-     JOIN users u ON u.id = e.created_by
-     JOIN question_banks qb ON qb.id = e.bank_id
-     JOIN subjects s ON s.id = qb.subject_id
-     WHERE e.id = $1`,
-    [examId]
-  );
+  let exam: any = null;
+  try {
+    exam = await queryOne(
+      `SELECT e.*, COALESCE(e.passing_score, 75) as passing_score, u.full_name as teacher_name,
+              s.subject_name, qb.title as bank_title,
+              (SELECT COUNT(*) FROM questions WHERE bank_id = e.bank_id) as question_count
+       FROM exams e
+       JOIN users u ON u.id = e.created_by
+       JOIN question_banks qb ON qb.id = e.bank_id
+       JOIN subjects s ON s.id = qb.subject_id
+       WHERE e.id = $1`,
+      [examId]
+    );
+  } catch (err) {
+    if (isInvalidUuidError(err)) return json(res, { error: "Exam not found" }, 404);
+    throw err;
+  }
   if (!exam) return json(res, { error: "Exam not found" }, 404);
 
   const questions = await query(`SELECT * FROM questions WHERE bank_id = $1 ORDER BY created_at`, [
@@ -219,39 +260,55 @@ addRoute("POST", /^\/api\/exams$/, async (req: AuthenticatedRequest, res, body) 
   await ensureResultsPublishedColumn();
   await ensureRetakeSchema();
   const caller = req.authUser!;
-  const title = typeof body.title === "string" ? body.title.trim() : "";
-  const bankId = typeof body.bankId === "string" ? body.bankId : "";
+  const payload = body && typeof body === "object" ? body : {};
+  const title = typeof payload.title === "string" ? payload.title.trim() : "";
+  const bankId = typeof payload.bankId === "string" ? payload.bankId.trim() : "";
   // Derive exam creator from session for teachers; admins may specify createdBy (or default to self).
   const createdBy = isAdminCaller(caller)
-    ? (typeof body.createdBy === "string" && body.createdBy.trim() ? body.createdBy.trim() : caller.id)
+    ? (typeof payload.createdBy === "string" && payload.createdBy.trim() ? payload.createdBy.trim() : caller.id)
     : caller.id;
-  const duration = Number(body.durationMinutes);
-  const startTime = toSqlTimestamp(body.startTime);
-  const endTime = toSqlTimestamp(body.endTime);
-  const classIds = Array.isArray(body.classIds)
-    ? body.classIds.map(Number).filter((n: number) => Number.isInteger(n))
-    : [];
-  const status = EXAM_STATUSES.includes(body.status) ? body.status : "draft";
-  const resultsPublished = body.resultsPublished !== undefined ? Boolean(body.resultsPublished) : true;
-  const passingRaw = Number(body.passingScore ?? body.passing_score ?? 75);
-  const passingScore = Number.isFinite(passingRaw) ? Math.max(0, Math.min(100, Math.round(passingRaw))) : 75;
+  const duration = Number(payload.durationMinutes);
+  const startDate = parseValidDate(payload.startTime);
+  const endDate = parseValidDate(payload.endTime);
+  const startTime = startDate ? toSqlTimestamp(startDate) : null;
+  const endTime = endDate ? toSqlTimestamp(endDate) : null;
+  const classIds = normalizeClassIds(payload.classIds);
+  const status = EXAM_STATUSES.includes(payload.status) ? payload.status : "draft";
+  const resultsPublished = payload.resultsPublished !== undefined ? Boolean(payload.resultsPublished) : true;
+  const passingRaw = payload.passingScore ?? payload.passing_score;
+  const passingParsed =
+    passingRaw !== undefined && passingRaw !== null && passingRaw !== "" ? Number(passingRaw) : 75;
+  const passingScore = Number.isFinite(passingParsed) ? Math.max(0, Math.min(100, Math.round(passingParsed))) : 75;
 
   if (!title) return json(res, { error: "title is required" }, 400);
+  if (title.length > 200) return json(res, { error: "Judul ujian maksimal 200 karakter" }, 400);
   if (!bankId) return json(res, { error: "bankId is required" }, 400);
   if (!createdBy) return json(res, { error: "createdBy is required" }, 400);
-  if (!Number.isFinite(duration) || duration <= 0) {
-    return json(res, { error: "durationMinutes must be a positive number" }, 400);
+  if (!Number.isFinite(duration) || Math.round(duration) <= 0 || Math.round(duration) > 10080) {
+    return json(res, { error: "durationMinutes must be between 1 and 10080" }, 400);
   }
-  if (!startTime || !endTime) {
+  if (!startDate || !endDate || !startTime || !endTime) {
     return json(res, { error: "startTime and endTime are required" }, 400);
   }
-  if (new Date(endTime) <= new Date(startTime)) {
+  if (endDate.getTime() <= startDate.getTime()) {
     return json(res, { error: "endTime must be after startTime" }, 400);
   }
 
-  const bank = await queryOne(`SELECT id FROM question_banks WHERE id = $1`, [bankId]);
+  let bank: any = null;
+  try {
+    bank = await queryOne(`SELECT id FROM question_banks WHERE id = $1`, [bankId]);
+  } catch (err) {
+    if (isInvalidUuidError(err)) return json(res, { error: "Question bank not found" }, 404);
+    throw err;
+  }
   if (!bank) return json(res, { error: "Question bank not found" }, 404);
-  const teacher = await queryOne(`SELECT id FROM users WHERE id = $1`, [createdBy]);
+  let teacher: any = null;
+  try {
+    teacher = await queryOne(`SELECT id FROM users WHERE id = $1`, [createdBy]);
+  } catch (err) {
+    if (isInvalidUuidError(err)) return json(res, { error: "Teacher (createdBy) not found" }, 404);
+    throw err;
+  }
   if (!teacher) return json(res, { error: "Teacher (createdBy) not found" }, 404);
   if (classIds.length > 0) {
     const classRows = await query(`SELECT id FROM classes`);
@@ -262,7 +319,10 @@ addRoute("POST", /^\/api\/exams$/, async (req: AuthenticatedRequest, res, body) 
     }
   }
 
-  const token = body.generateToken ? generateTokenValue() : null;
+  const token = payload.generateToken ? generateTokenValue() : null;
+  const randomizeQuestions = !!payload.randomizeQuestions;
+  const randomizeOptions = !!payload.randomizeOptions;
+  const sebRequired = !!payload.sebRequired;
   const id = randomUUID();
   await query(
     `INSERT INTO exams
@@ -280,9 +340,9 @@ addRoute("POST", /^\/api\/exams$/, async (req: AuthenticatedRequest, res, body) 
       endTime,
       token,
       !!token,
-      !!body.randomizeQuestions,
-      !!body.randomizeOptions,
-      !!body.sebRequired,
+      randomizeQuestions,
+      randomizeOptions,
+      sebRequired,
       resultsPublished,
       passingScore,
       status,
@@ -301,7 +361,7 @@ addRoute("POST", /^\/api\/exams$/, async (req: AuthenticatedRequest, res, body) 
     entityType: "exam",
     entityId: id,
     summary: `Membuat ujian "${title}" (${status})`,
-    metadata: { title, bankId, status, classIds, sebRequired: !!body.sebRequired, resultsPublished },
+    metadata: { title, bankId, status, classIds, sebRequired, resultsPublished },
   });
   json(res, { exam }, 201);
 });
@@ -312,109 +372,186 @@ addRoute("PUT", /^\/api\/exams\/[^/]+$/, async (req: AuthenticatedRequest, res, 
   await ensureResultsPublishedColumn();
   await ensureRetakeSchema();
   const caller = req.authUser!;
+  const payload = body && typeof body === "object" ? body : {};
   const examId = req.url.split("?")[0].match(/^\/api\/exams\/([^/]+)$/)![1];
-  const existing = await queryOne(`SELECT * FROM exams WHERE id = $1`, [examId]);
+
+  let existing: any = null;
+  try {
+    existing = await queryOne(`SELECT * FROM exams WHERE id = $1`, [examId]);
+  } catch (err) {
+    if (isInvalidUuidError(err)) return json(res, { error: "Exam not found" }, 404);
+    throw err;
+  }
   if (!existing) return json(res, { error: "Exam not found" }, 404);
   if (!isAdminCaller(caller) && String(existing.created_by) !== String(caller.id)) {
     return json(res, NOT_OWNER.payload, NOT_OWNER.status);
   }
 
-  const title = body.title !== undefined ? String(body.title).trim() : String(existing.title);
+  const title = payload.title !== undefined ? String(payload.title).trim() : String(existing.title);
   if (!title) return json(res, { error: "title cannot be empty" }, 400);
+  if (title.length > 200) return json(res, { error: "Judul ujian maksimal 200 karakter" }, 400);
 
   let bankId = String(existing.bank_id);
-  if (body.bankId !== undefined && body.bankId !== bankId) {
-    const bank = await queryOne(`SELECT id FROM question_banks WHERE id = $1`, [body.bankId]);
+  if (payload.bankId !== undefined && String(payload.bankId).trim() !== bankId) {
+    const candidateBankId = String(payload.bankId).trim();
+    if (!candidateBankId) return json(res, { error: "bankId cannot be empty" }, 400);
+    let bank: any = null;
+    try {
+      bank = await queryOne(`SELECT id FROM question_banks WHERE id = $1`, [candidateBankId]);
+    } catch (err) {
+      if (isInvalidUuidError(err)) return json(res, { error: "Question bank not found" }, 404);
+      throw err;
+    }
     if (!bank) return json(res, { error: "Question bank not found" }, 404);
-    bankId = String(body.bankId);
+    bankId = candidateBankId;
   }
 
   const duration =
-    body.durationMinutes !== undefined
-      ? Number(body.durationMinutes)
+    payload.durationMinutes !== undefined
+      ? Number(payload.durationMinutes)
       : Number(existing.duration_minutes);
-  if (!Number.isFinite(duration) || duration <= 0) {
-    return json(res, { error: "durationMinutes must be a positive number" }, 400);
+  if (!Number.isFinite(duration) || Math.round(duration) <= 0 || Math.round(duration) > 10080) {
+    return json(res, { error: "durationMinutes must be between 1 and 10080" }, 400);
   }
-  const startTime =
-    body.startTime !== undefined ? toSqlTimestamp(body.startTime) : toSqlTimestamp(existing.start_time);
-  const endTime =
-    body.endTime !== undefined ? toSqlTimestamp(body.endTime) : toSqlTimestamp(existing.end_time);
-  if (!startTime || !endTime) {
+
+  const startDate =
+    payload.startTime !== undefined ? parseValidDate(payload.startTime) : parseValidDate(existing.start_time);
+  const endDate =
+    payload.endTime !== undefined ? parseValidDate(payload.endTime) : parseValidDate(existing.end_time);
+  const startTime = startDate ? toSqlTimestamp(startDate) : null;
+  const endTime = endDate ? toSqlTimestamp(endDate) : null;
+  if (!startDate || !endDate || !startTime || !endTime) {
     return json(res, { error: "startTime and endTime are required" }, 400);
   }
-  if (new Date(endTime) <= new Date(startTime)) {
+  if (endDate.getTime() <= startDate.getTime()) {
     return json(res, { error: "endTime must be after startTime" }, 400);
   }
+
+  // Pre-validate class assignments BEFORE modifying `exams` or clearing old assignments.
+  const hasClassIds = Array.isArray(payload.classIds);
+  const nextClassIds = normalizeClassIds(payload.classIds);
+  if (hasClassIds && nextClassIds.length > 0) {
+    const classRows = await query(`SELECT id FROM classes`);
+    const valid = new Set(classRows.map((r) => Number(r.id)));
+    const invalid = nextClassIds.filter((c) => !valid.has(c));
+    if (invalid.length > 0) {
+      return json(res, { error: `Unknown class id(s): ${invalid.join(", ")}` }, 400);
+    }
+  }
+
   const status =
-    body.status !== undefined && EXAM_STATUSES.includes(body.status)
-      ? body.status
+    payload.status !== undefined && EXAM_STATUSES.includes(payload.status)
+      ? payload.status
       : String(existing.status);
   const resultsPublished =
-    body.resultsPublished !== undefined
-      ? Boolean(body.resultsPublished)
+    payload.resultsPublished !== undefined
+      ? Boolean(payload.resultsPublished)
       : existing.results_published !== false && existing.results_published !== 0;
 
   // Token handling: regenerate → new active token, deactivate → keep value, stop accepting it.
-  let token = existing.dynamic_token;
+  let token: string | null = existing.dynamic_token
+    ? String(existing.dynamic_token).trim().slice(0, 6) || null
+    : null;
   let tokenActive = !!existing.is_token_active;
-  if (body.regenerateToken === true) {
+  if (payload.regenerateToken === true) {
     token = generateTokenValue();
     tokenActive = true;
-  }
-  if (body.deactivateToken === true) {
+  } else if (payload.deactivateToken === true) {
     tokenActive = false;
   }
 
-  const passingRaw = body.passingScore ?? body.passing_score;
-  const passingScore =
-    passingRaw !== undefined && Number.isFinite(Number(passingRaw))
-      ? Math.max(0, Math.min(100, Math.round(Number(passingRaw))))
-      : Number(existing.passing_score ?? 75);
+  const passingRaw = payload.passingScore ?? payload.passing_score;
+  const hasPassingOverride = passingRaw !== undefined && passingRaw !== null && passingRaw !== "";
+  const passingParsed = hasPassingOverride ? Number(passingRaw) : Number(existing.passing_score ?? 75);
+  const passingScore = Number.isFinite(passingParsed)
+    ? Math.max(0, Math.min(100, Math.round(passingParsed)))
+    : 75;
 
-  await query(
-    `UPDATE exams
-        SET title = $1, bank_id = $2, duration_minutes = $3, start_time = $4, end_time = $5,
-            dynamic_token = $6, is_token_active = $7, randomize_questions = $8,
-            randomize_options = $9, seb_required = $10, results_published = $11,
-            passing_score = $12, status = $13
-      WHERE id = $14`,
-    [
-      title,
-      bankId,
-      Math.round(duration),
-      startTime,
-      endTime,
-      token,
-      tokenActive,
-      body.randomizeQuestions !== undefined
-        ? !!body.randomizeQuestions
-        : !!existing.randomize_questions,
-      body.randomizeOptions !== undefined ? !!body.randomizeOptions : !!existing.randomize_options,
-      body.sebRequired !== undefined ? !!body.sebRequired : !!existing.seb_required,
-      resultsPublished,
-      passingScore,
-      status,
-      examId,
-    ]
-  );
+  const randomizeQuestions =
+    payload.randomizeQuestions !== undefined
+      ? !!payload.randomizeQuestions
+      : !!existing.randomize_questions;
+  const randomizeOptions =
+    payload.randomizeOptions !== undefined
+      ? !!payload.randomizeOptions
+      : !!existing.randomize_options;
+  const sebRequired =
+    payload.sebRequired !== undefined ? !!payload.sebRequired : !!existing.seb_required;
 
-  if (Array.isArray(body.classIds)) {
-    await query(`DELETE FROM exam_class_assignments WHERE exam_id = $1`, [examId]);
-    const classIds = body.classIds.map(Number).filter((n: number) => Number.isInteger(n));
-    if (classIds.length > 0) {
-      const classRows = await query(`SELECT id FROM classes`);
-      const valid = new Set(classRows.map((r) => Number(r.id)));
-      const invalid = classIds.filter((c: number) => !valid.has(c));
-      if (invalid.length > 0) {
-        return json(res, { error: `Unknown class id(s): ${invalid.join(", ")}` }, 400);
-      }
-      for (const classId of classIds) {
-        await query(`INSERT INTO exam_class_assignments (exam_id, class_id) VALUES ($1, $2)`, [
+  try {
+    await query(
+      `UPDATE exams
+          SET title = $1, bank_id = $2, duration_minutes = $3, start_time = $4, end_time = $5,
+              dynamic_token = $6, is_token_active = $7, randomize_questions = $8,
+              randomize_options = $9, seb_required = $10, results_published = $11,
+              passing_score = $12, status = $13
+        WHERE id = $14`,
+      [
+        title,
+        bankId,
+        Math.round(duration),
+        startTime,
+        endTime,
+        token,
+        tokenActive,
+        randomizeQuestions,
+        randomizeOptions,
+        sebRequired,
+        resultsPublished,
+        passingScore,
+        status,
+        examId,
+      ]
+    );
+  } catch (err: any) {
+    if (isMissingColumnError(err)) {
+      // Fallback for databases where restricted DB permissions prevented adding optional columns.
+      await query(
+        `UPDATE exams
+            SET title = $1, bank_id = $2, duration_minutes = $3, start_time = $4, end_time = $5,
+                dynamic_token = $6, is_token_active = $7, randomize_questions = $8,
+                randomize_options = $9, seb_required = $10, status = $11
+          WHERE id = $12`,
+        [
+          title,
+          bankId,
+          Math.round(duration),
+          startTime,
+          endTime,
+          token,
+          tokenActive,
+          randomizeQuestions,
+          randomizeOptions,
+          sebRequired,
+          status,
           examId,
-          classId,
-        ]);
-      }
+        ]
+      );
+    } else if (
+      err?.code === "23514" ||
+      err?.code === "23503" ||
+      err?.code === "22001" ||
+      err?.code === "22P02" ||
+      err?.code === "ER_CHECK_CONSTRAINT_VIOLATED" ||
+      err?.code === "ER_NO_REFERENCED_ROW_2" ||
+      err?.code === "ER_DATA_TOO_LONG" ||
+      err?.errno === 3819 ||
+      err?.errno === 1452 ||
+      err?.errno === 1406
+    ) {
+      return json(res, { error: err?.message || "Invalid exam schedule or data" }, 400);
+    } else {
+      throw err;
+    }
+  }
+
+  if (hasClassIds) {
+    await query(`DELETE FROM exam_class_assignments WHERE exam_id = $1`, [examId]);
+    for (const classId of nextClassIds) {
+      await query(`INSERT INTO exam_class_assignments (exam_id, class_id) VALUES ($1, $2)`, [
+        examId,
+        classId,
+      ]);
     }
   }
 
@@ -430,8 +567,8 @@ addRoute("PUT", /^\/api\/exams\/[^/]+$/, async (req: AuthenticatedRequest, res, 
       previousStatus: existing.status,
       status,
       resultsPublished,
-      regenerateToken: body.regenerateToken === true,
-      deactivateToken: body.deactivateToken === true,
+      regenerateToken: payload.regenerateToken === true,
+      deactivateToken: payload.deactivateToken === true,
     },
   });
   json(res, { exam });

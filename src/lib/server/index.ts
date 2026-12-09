@@ -224,7 +224,8 @@ function readBody(req: IncomingMessage): Promise<any> {
 function safeJson(raw: string): any {
   if (!raw) return {};
   try {
-    return JSON.parse(raw);
+    const parsed = JSON.parse(raw);
+    return parsed && typeof parsed === "object" ? parsed : {};
   } catch {
     return {};
   }

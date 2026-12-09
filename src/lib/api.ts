@@ -130,11 +130,19 @@ export async function apiFetch<T = any>(path: string, options: ApiFetchOptions =
   }
 
   if (!res.ok) {
-    const message =
+    const rawError =
       (payload && typeof payload === "object" && (payload.error || payload.message)) ||
       (typeof payload === "string" && payload) ||
       `Permintaan gagal (${res.status})`;
-    throw new ApiErrorImpl(String(message), res.status, payload);
+    const detail =
+      payload && typeof payload === "object" && typeof payload.detail === "string" && payload.detail.trim()
+        ? payload.detail.trim()
+        : "";
+    const message =
+      detail && String(rawError).toLowerCase() === "internal server error"
+        ? `${rawError}: ${detail}`
+        : String(rawError);
+    throw new ApiErrorImpl(message, res.status, payload);
   }
 
   return payload as T;
@@ -1224,6 +1232,8 @@ export interface CreateExamPayload {
   sebRequired?: boolean;
   resultsPublished?: boolean;
   generateToken?: boolean;
+  regenerateToken?: boolean;
+  deactivateToken?: boolean;
   publishNow?: boolean;
   classIds?: number[];
   status?: "draft" | "published" | "archived" | string;

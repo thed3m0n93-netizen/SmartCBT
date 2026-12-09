@@ -603,6 +603,13 @@ export async function executeMockQuery(sqlText: string, params: any[] = []): Pro
     );
     return [];
   }
+  if (/^select\s+.*from\s+exam_class_assignments\b/i.test(sql) && lower.includes("where exam_id = $1")) {
+    return store.exam_class_assignments
+      .filter((a) => String(a.exam_id) === String(params[0]))
+      .slice()
+      .sort((a, b) => Number(a.class_id) - Number(b.class_id))
+      .map((a) => ({ ...a }));
+  }
 
   // Auth login / users lookup
   if (lower.includes("from users where username = $1")) {

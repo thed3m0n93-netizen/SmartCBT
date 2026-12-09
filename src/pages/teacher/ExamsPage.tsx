@@ -149,6 +149,9 @@ export default function ExamsPage() {
 
   // Wizard form state (mapped to the `exams` table columns on save).
   const [editingId, setEditingId] = useState<string | null>(null);
+  const [editingStatus, setEditingStatus] = useState<"draft" | "published" | "archived" | null>(null);
+  const [editingHasActiveToken, setEditingHasActiveToken] = useState(false);
+  const [loadingDetail, setLoadingDetail] = useState(false);
   const [saving, setSaving] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [banks, setBanks] = useState<QuestionBankRow[]>([]);
@@ -209,6 +212,9 @@ export default function ExamsPage() {
   function openCreateWizard() {
     const now = Date.now();
     setEditingId(null);
+    setEditingStatus(null);
+    setEditingHasActiveToken(false);
+    setLoadingDetail(false);
     setForm({
       title: "",
       bankId: banks[0]?.id ?? "",
@@ -228,31 +234,44 @@ export default function ExamsPage() {
     setShowCreate(true);
   }
 
-  async function openEditWizard(exam: Exam) {
+  async function openEditWizard(exam: Exam, initialStep: 1 | 2 | 3 = 1) {
     setFormError(null);
-    setCreateStep(1);
+    setCreateStep(initialStep);
     setEditingId(exam.id);
+    setEditingStatus(null);
+    setEditingHasActiveToken(false);
+    setLoadingDetail(true);
     setShowCreate(true);
     try {
       const detail = await fetchExam(exam.id);
+      const hasActiveToken = Boolean(detail.exam.dynamic_token && detail.exam.is_token_active);
+      setEditingStatus(
+        detail.exam.status === "published" || detail.exam.status === "archived"
+          ? detail.exam.status
+          : "draft"
+      );
+      setEditingHasActiveToken(hasActiveToken);
       setForm({
         title: detail.exam.title,
         bankId: detail.exam.bank_id,
         classIds: detail.classIds ?? [],
-        duration: detail.exam.duration_minutes,
+        duration: Number(detail.exam.duration_minutes) || 90,
         passingScore: Number(detail.exam.passing_score ?? 75),
         startTime: toLocalInput(detail.exam.start_time),
         endTime: toLocalInput(detail.exam.end_time),
         randomizeQuestions: !!detail.exam.randomize_questions,
         randomizeOptions: !!detail.exam.randomize_options,
         sebRequired: !!detail.exam.seb_required,
-        generateToken: !!detail.exam.dynamic_token,
-        publishNow: false,
+        generateToken: hasActiveToken,
+        publishNow: detail.exam.status === "published",
       });
     } catch (err: any) {
       setShowCreate(false);
       setEditingId(null);
+      setEditingStatus(null);
       setActionMsg({ type: "error", text: err?.message || t("Failed to load exam for editing") });
+    } finally {
+      setLoadingDetail(false);
     }
   }
 
@@ -267,6 +286,7 @@ export default function ExamsPage() {
   }
 
   async function submitWizard() {
+    if (loadingDetail || saving) return;
     if (!user) {
       setFormError(t("You must be logged in to save an exam."));
       return;
@@ -274,10 +294,17 @@ export default function ExamsPage() {
     if (!form.title.trim()) return setFormError(t("Exam title is required."));
     if (!form.bankId) return setFormError(t("Select a question bank first."));
     if (!form.startTime || !form.endTime) return setFormError(t("Start and end time are required."));
-    if (new Date(form.endTime) <= new Date(form.startTime)) {
+    const parsedStart = new Date(form.startTime);
+    const parsedEnd = new Date(form.endTime);
+    if (isNaN(parsedStart.getTime()) || isNaN(parsedEnd.getTime())) {
+      return setFormError(t("Start and end time are required."));
+    }
+    if (parsedEnd <= parsedStart) {
       return setFormError(t("End time must be after start time."));
     }
-    if (form.duration <= 0) return setFormError(t("Duration must be a positive number."));
+    if (!Number.isFinite(form.duration) || form.duration <= 0 || form.duration > 10080) {
+      return setFormError(t("Duration must be a positive number."));
+    }
     if (form.passingScore < 0 || form.passingScore > 100 || !Number.isFinite(form.passingScore)) {
       return setFormError(t("Nilai KKM harus antara 0 sampai 100."));
     }
@@ -287,19 +314,26 @@ export default function ExamsPage() {
       const payload = {
         title: form.title.trim(),
         bankId: form.bankId,
-        durationMinutes: form.duration,
+        durationMinutes: Math.round(form.duration),
         passingScore: Math.max(0, Math.min(100, Math.round(form.passingScore))),
-        startTime: new Date(form.startTime).toISOString(),
-        endTime: new Date(form.endTime).toISOString(),
+        startTime: parsedStart.toISOString(),
+        endTime: parsedEnd.toISOString(),
         classIds: form.classIds,
         randomizeQuestions: form.randomizeQuestions,
         randomizeOptions: form.randomizeOptions,
         sebRequired: form.sebRequired,
       };
       if (editingId) {
+        const nextStatus = form.publishNow
+          ? "published"
+          : editingStatus === "archived"
+            ? "archived"
+            : "draft";
         await updateExam(editingId, {
           ...payload,
-          status: form.publishNow ? "published" : undefined,
+          status: nextStatus,
+          regenerateToken: !editingHasActiveToken && form.generateToken ? true : undefined,
+          deactivateToken: editingHasActiveToken && !form.generateToken ? true : undefined,
         });
       } else {
         await createExam({
@@ -311,6 +345,12 @@ export default function ExamsPage() {
       }
       setShowCreate(false);
       await reloadExams();
+      setActionMsg({
+        type: "ok",
+        text: editingId
+          ? t("Perubahan ujian \"{title}\" berhasil disimpan.", { title: payload.title })
+          : t("Ujian \"{title}\" berhasil dibuat.", { title: payload.title }),
+      });
     } catch (err: any) {
       setFormError(err.message || t("Failed to save exam"));
     } finally {
@@ -322,7 +362,24 @@ export default function ExamsPage() {
     setBusyExamId(exam.id);
     setActionMsg(null);
     try {
-      await updateExam(exam.id, { status: "published" });
+      if (exam.status === "scheduled") {
+        const detail = await fetchExam(exam.id);
+        const now = Date.now();
+        const endMs = new Date(detail.exam.end_time).getTime();
+        const durationMs = Math.max(1, Number(detail.exam.duration_minutes) || 60) * 60_000;
+        const nextStart = new Date(now).toISOString();
+        const nextEnd =
+          Number.isFinite(endMs) && endMs > now
+            ? new Date(endMs).toISOString()
+            : new Date(now + durationMs).toISOString();
+        await updateExam(exam.id, {
+          status: "published",
+          startTime: nextStart,
+          endTime: nextEnd,
+        });
+      } else {
+        await updateExam(exam.id, { status: "published" });
+      }
       await reloadExams();
       setActionMsg({ type: "ok", text: t("Ujian \"{title}\" berhasil dipublikasikan.", { title: exam.title }) });
     } catch (err: any) {
@@ -708,7 +765,7 @@ export default function ExamsPage() {
               <div className="flex gap-2 mt-auto">
                 {exam.status === "draft" && (
                   <>
-                    <button type="button" onClick={() => openEditWizard(exam)} className="flex-1 py-2 rounded-xl text-xs font-medium border transition-all cbt-row-hover min-h-[38px] whitespace-nowrap" style={{ borderColor: C.base.border, color: C.base.textBody, background: C.base.surface }}>
+                    <button type="button" onClick={() => openEditWizard(exam, 1)} className="flex-1 py-2 rounded-xl text-xs font-medium border transition-all cbt-row-hover min-h-[38px] whitespace-nowrap" style={{ borderColor: C.base.border, color: C.base.textBody, background: C.base.surface }}>
                       {t("Edit")}
                     </button>
                     <button type="button" onClick={() => handlePublish(exam)} disabled={busyExamId === exam.id} className="flex-1 py-2 rounded-xl text-xs font-semibold transition-all hover:opacity-90 disabled:opacity-50 min-h-[38px] whitespace-nowrap" style={{ background: C.brand.main, color: "#FFFFFF", boxShadow: S.btnPrimary }}>
@@ -718,7 +775,7 @@ export default function ExamsPage() {
                 )}
                 {exam.status === "scheduled" && (
                   <>
-                    <button type="button" onClick={() => openEditWizard(exam)} className="flex-1 py-2 rounded-xl text-xs font-medium border transition-all cbt-row-hover min-h-[38px] whitespace-nowrap" style={{ borderColor: C.base.border, color: C.base.textBody, background: C.base.surface }}>
+                    <button type="button" onClick={() => openEditWizard(exam, 2)} className="flex-1 py-2 rounded-xl text-xs font-medium border transition-all cbt-row-hover min-h-[38px] whitespace-nowrap" style={{ borderColor: C.base.border, color: C.base.textBody, background: C.base.surface }}>
                       {t("Edit Schedule")}
                     </button>
                     <button type="button" onClick={() => handlePublish(exam)} disabled={busyExamId === exam.id} className="flex-1 py-2 rounded-xl text-xs font-semibold transition-all hover:opacity-90 disabled:opacity-50 min-h-[38px] whitespace-nowrap" style={{ background: C.ok.main, color: "#FFFFFF", boxShadow: S.btnSuccess }}>
@@ -773,6 +830,17 @@ export default function ExamsPage() {
               </div>
 
               <div className="flex flex-wrap gap-2">
+                {(exam.status === "active" || exam.status === "completed") && (
+                  <button
+                    type="button"
+                    onClick={() => openEditWizard(exam, 2)}
+                    disabled={busyExamId === exam.id}
+                    className="flex-1 inline-flex items-center justify-center gap-1.5 py-2 px-3 rounded-xl text-xs font-medium border transition-all cbt-row-hover disabled:opacity-50 min-h-[36px] whitespace-nowrap"
+                    style={{ borderColor: C.base.border, color: C.base.textBody, background: C.base.surface }}
+                  >
+                    {t("Edit Schedule")}
+                  </button>
+                )}
                 {exam.status === "completed" && (
                   <button
                     type="button"
@@ -901,27 +969,47 @@ export default function ExamsPage() {
                 </button>
               </div>
               <div className="flex flex-wrap gap-2">
-                {[1, 2, 3].map((step) => (
-                  <div key={step} className="flex items-center gap-1.5">
-                    <div
-                      className="w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold tabular-nums"
-                      style={{
-                        background: createStep >= step ? C.brand.main : C.base.surfaceSoft,
-                        color: createStep >= step ? "#FFFFFF" : C.base.textFaint,
-                      }}
+                {([1, 2, 3] as const).map((step) => {
+                  const canJump = !!editingId || step <= createStep;
+                  const active = createStep === step;
+                  return (
+                    <button
+                      key={step}
+                      type="button"
+                      onClick={() => canJump && !loadingDetail && !saving && setCreateStep(step)}
+                      disabled={!canJump || loadingDetail || saving}
+                      className="flex items-center gap-1.5 rounded-lg px-1.5 py-1 transition-opacity disabled:cursor-default"
+                      style={{ opacity: canJump ? 1 : 0.7 }}
                     >
-                      {step}
-                    </div>
-                    <span className="text-xs font-medium" style={{ color: createStep >= step ? C.base.text : C.base.textFaint }}>
-                      {step === 1 ? t("Basic Info") : step === 2 ? t("Questions & Schedule") : t("Security")}
-                    </span>
-                    {step < 3 && <ChevronRight className="w-3.5 h-3.5" style={{ color: C.base.border }} />}
-                  </div>
-                ))}
+                      <div
+                        className="w-6 h-6 rounded-full flex items-center justify-center text-xs font-bold tabular-nums"
+                        style={{
+                          background: active || createStep > step ? C.brand.main : C.base.surfaceSoft,
+                          color: active || createStep > step ? "#FFFFFF" : C.base.textFaint,
+                        }}
+                      >
+                        {step}
+                      </div>
+                      <span
+                        className="text-xs font-medium"
+                        style={{ color: active ? C.brand.dark : createStep >= step ? C.base.text : C.base.textFaint }}
+                      >
+                        {step === 1 ? t("Basic Info") : step === 2 ? t("Questions & Schedule") : t("Security")}
+                      </span>
+                      {step < 3 && <ChevronRight className="w-3.5 h-3.5" style={{ color: C.base.border }} />}
+                    </button>
+                  );
+                })}
               </div>
             </div>
 
             <div className="p-5 sm:p-6 overflow-y-auto flex-1">
+              {loadingDetail ? (
+                <div className="py-12 text-center text-sm" style={{ color: C.base.textMuted }}>
+                  {t("Memuat detail ujian…")}
+                </div>
+              ) : (
+              <>
               {createStep === 1 && (
                 <div className="space-y-4">
                   <div>
@@ -1109,7 +1197,6 @@ export default function ExamsPage() {
                       checked={form.generateToken}
                       onChange={(e) => setField("generateToken", e.target.checked)}
                       id="token"
-                      disabled={!!editingId}
                       className="mt-1"
                     />
                     <div>
@@ -1117,8 +1204,9 @@ export default function ExamsPage() {
                         {t("Generate Entry Token")}
                       </label>
                       <p className="text-xs mt-0.5" style={{ color: C.base.textMuted }}>
-                        {t("6-character dynamic token required before exam start. Regeneratable per session.")}
-                        {editingId ? t(" (Regenerate via the token card on the exam.)") : ""}
+                        {editingId
+                          ? t("Aktifkan token masuk 6 karakter atau nonaktifkan kewajiban token saat ujian dimulai.")
+                          : t("6-character dynamic token required before exam start. Regeneratable per session.")}
                       </p>
                     </div>
                   </div>
@@ -1141,32 +1229,55 @@ export default function ExamsPage() {
                       </p>
                     </div>
                   </div>
-                  {formError && (
-                    <div className="p-3 rounded-xl text-sm" style={{ background: C.danger.bgLight, border: `1px solid ${C.danger.border}`, color: C.danger.text }}>
-                      {formError}
-                    </div>
-                  )}
                 </div>
               )}
 
-              <div className="flex gap-3 mt-6">
+              {formError && (
+                <div className="mt-4 p-3 rounded-xl text-sm" style={{ background: C.danger.bgLight, border: `1px solid ${C.danger.border}`, color: C.danger.text }}>
+                  {formError}
+                </div>
+              )}
+              </>
+              )}
+
+              <div className="flex flex-wrap gap-3 mt-6">
                 {createStep > 1 && (
                   <button
+                    type="button"
                     onClick={() => setCreateStep((s) => s - 1)}
-                    className="inline-flex items-center gap-1 px-4 py-2.5 rounded-xl text-sm font-medium border cbt-row-hover min-h-[44px]"
+                    disabled={loadingDetail || saving}
+                    className="inline-flex items-center gap-1 px-4 py-2.5 rounded-xl text-sm font-medium border cbt-row-hover disabled:opacity-60 min-h-[44px]"
                     style={{ borderColor: C.base.border, color: C.base.textBody, background: C.base.surface }}
                   >
                     <ChevronLeft className="w-4 h-4" />
                     {t("Back")}
                   </button>
                 )}
+                {editingId && createStep < 3 && (
+                  <button
+                    type="button"
+                    onClick={submitWizard}
+                    disabled={loadingDetail || saving}
+                    className="flex-1 inline-flex items-center justify-center gap-1 py-2.5 rounded-xl text-sm font-semibold hover:opacity-90 transition-all disabled:opacity-60 min-h-[44px]"
+                    style={{ background: C.ok.main, color: "#FFFFFF", boxShadow: S.btnSuccess }}
+                  >
+                    {saving ? t("Saving…") : t("Save Changes")}
+                  </button>
+                )}
                 <button
+                  type="button"
                   onClick={() => (createStep < 3 ? setCreateStep((s) => s + 1) : submitWizard())}
-                  disabled={saving}
+                  disabled={loadingDetail || saving}
                   className="flex-1 inline-flex items-center justify-center gap-1 py-2.5 rounded-xl text-sm font-semibold hover:opacity-90 transition-all disabled:opacity-60 min-h-[44px]"
                   style={{ background: C.brand.main, color: "#FFFFFF", boxShadow: S.btnPrimary }}
                 >
-                  {saving ? t("Saving…") : createStep < 3 ? t("Continue") : editingId ? t("Save Changes") : t("Create Exam")}
+                  {saving && createStep === 3
+                    ? t("Saving…")
+                    : createStep < 3
+                      ? t("Continue")
+                      : editingId
+                        ? t("Save Changes")
+                        : t("Create Exam")}
                   {!saving && createStep < 3 && <ChevronRight className="w-4 h-4" />}
                 </button>
               </div>
